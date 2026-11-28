@@ -111,37 +111,76 @@ const run = async () => {
   const cats = await api("/api/categories");
   check("GET /api/categories", cats.status === 200 && Array.isArray(cats.json?.categories), `${cats.json?.categories?.length ?? 0} categorías`);
 
+  const visibleVariants = (p) => (p.variants ?? []).filter((v) => v.visible !== false);
+  const hasStock = (p) => {
+    const variants = visibleVariants(p);
+    if (variants.length) return variants.some((v) => Number(v.stock) > 0);
+    return p.stock === null || p.stock > 0;
+  };
+  const isComingSoon = (p) => {
+    const variants = visibleVariants(p);
+    if (variants.length) return variants.every((v) => Number(v.stock) <= 0);
+    return p.stock !== null && p.stock <= 0;
+  };
+
   const list = await api("/api/products");
   check("GET /api/products", list.status === 200 && Array.isArray(list.json?.products), `${list.json?.products?.length ?? 0} productos`);
   check("El catálogo NO expone el costo interno", !JSON.stringify(list.json).includes("costUsd"));
-  check("El catálogo informa paginación", list.json?.page === 1 && list.json?.pageSize === 12 &&
-    Number.isInteger(list.json?.total) && Number.isInteger(list.json?.totalPages),
-    `total ${list.json?.total ?? "?"} · páginas ${list.json?.totalPages ?? "?"}`);
-  check("La primera página trae como máximo 12 productos", (list.json?.products ?? []).length <= 12,
+  check("El catálogo informa lotes de 10", list.json?.page === 1 && list.json?.pageSize === 10 &&
+    list.json?.availability === "in-stock" && Number.isInteger(list.json?.total) &&
+    Number.isInteger(list.json?.totalPages),
+    `total ${list.json?.total ?? "?"} · lotes ${list.json?.totalPages ?? "?"}`);
+  check("El primer lote trae como máximo 10 productos", (list.json?.products ?? []).length <= 10,
     `${(list.json?.products ?? []).length} productos`);
+  check("El catálogo principal solo trae productos con stock", (list.json?.products ?? []).every(hasStock));
 
   const page2 = await api("/api/products?page=2");
-  const page2Ids = new Set((page2.json?.products ?? []).map((p) => p.id));
-  check("GET /api/products?page=2 responde la página 2", page2.status === 200 && page2.json?.page === 2,
-    `status ${page2.status}`);
-  check("Las páginas del catálogo no se repiten", (list.json?.total ?? 0) <= 12 ||
-    [...new Set((list.json?.products ?? []).map((p) => p.id))].every((id) => !page2Ids.has(id)),
-    `${page2Ids.size} productos en la página 2`);
+  const listIds = (list.json?.products ?? []).map((p) => p.id);
+  const page2Ids = (page2.json?.products ?? []).map((p) => p.id);
+  check("GET /api/products?page=2 acumula 20 productos", page2.status === 200 && page2.json?.page === 2 &&
+    page2Ids.length <= 20 && ((list.json?.total ?? 0) <= 10 || page2Ids.length > listIds.length),
+    `${page2Ids.length} productos acumulados`);
+  check("Las cargas acumuladas conservan el primer lote", listIds.every((id) => page2Ids.includes(id)) &&
+    new Set(page2Ids).size === page2Ids.length);
 
-  const catalogRedirect = await api("/catalogo?q=rosa&page=2", { raw: true });
+  const coming = await api("/api/products?availability=coming-soon");
+  const comingIds = (coming.json?.products ?? []).map((p) => p.id);
+  check("GET /api/products?availability=coming-soon", coming.status === 200 &&
+    coming.json?.availability === "coming-soon" && Array.isArray(coming.json?.products),
+    `${comingIds.length} productos`);
+  check("Próximamente solo trae productos sin stock", (coming.json?.products ?? []).every(isComingSoon));
+  check("Próximamente no se mezcla con los productos con stock", comingIds.every((id) => !page2Ids.includes(id)));
+
+  const coming2 = await api("/api/products?availability=coming-soon&comingPage=2");
+  const coming2Ids = (coming2.json?.products ?? []).map((p) => p.id);
+  check("Ver más de Próximamente acumula 20 productos", coming2.status === 200 &&
+    coming2.json?.page === 2 && coming2Ids.length <= 20 &&
+    ((coming.json?.total ?? 0) <= 10 || coming2Ids.length > comingIds.length) &&
+    comingIds.every((id) => coming2Ids.includes(id)),
+    `${coming2Ids.length} productos acumulados`);
+
+  const homePage = await api("/", { raw: true });
+  const homeHtml = await homePage.res.text();
+  check("La portada ofrece el botón Mostrar más", homePage.status === 200 && homeHtml.includes("Mostrar más"));
+  if ((coming.json?.total ?? 0) > 0) {
+    check("La portada ofrece el botón Ver más", homeHtml.includes("Ver más"));
+  }
+
+  const catalogRedirect = await api("/catalogo?q=rosa&page=2&comingPage=2", { raw: true });
   const catalogLocation = catalogRedirect.res.headers.get("location") || "";
   check("/catalogo conserva los filtros al redirigir", [307, 308].includes(catalogRedirect.status) &&
-    catalogLocation.includes("q=rosa") && catalogLocation.includes("page=2"), catalogLocation || `status ${catalogRedirect.status}`);
+    catalogLocation.includes("q=rosa") && catalogLocation.includes("page=2") &&
+    catalogLocation.includes("comingPage=2"), catalogLocation || `status ${catalogRedirect.status}`);
 
   const keepAwake = await readFile(new URL("../.github/workflows/keep-awake.yml", import.meta.url), "utf8");
   check("Keep-awake programado cada 5 minutos", keepAwake.includes("1-59/5 * * * *"));
   check("Keep-awake reintenta fallos de conexión", keepAwake.includes("--retry 2") && keepAwake.includes("--retry-connrefused"));
 
-  const hasStock = (p) => p.stock === null || p.stock >= 2;
-  let product = (list.json?.products ?? []).find(hasStock);
-  for (let pageNumber = 2; !product && pageNumber <= Math.min(Number(list.json?.totalPages ?? 1), 20); pageNumber++) {
-    const page = await api(`/api/products?page=${pageNumber}`);
-    product = (page.json?.products ?? []).find(hasStock);
+  const canReserve = (p) => !visibleVariants(p).length && (p.stock === null || p.stock >= 2);
+  let product = (list.json?.products ?? []).find(canReserve);
+  for (let loaded = 2; !product && loaded <= 5; loaded++) {
+    const page = await api(`/api/products?page=${loaded}`);
+    product = (page.json?.products ?? []).find(canReserve);
   }
   if (!product) {
     fail("Hay un producto con stock disponible para probar la reserva");

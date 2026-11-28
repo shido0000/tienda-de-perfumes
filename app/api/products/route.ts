@@ -7,9 +7,10 @@ import { getRefManager, withManagerPrice } from "@/lib/manager";
 import { stringifyJson } from "@/lib/json";
 import { variantsInputSchema } from "@/lib/variant-schema";
 import {
-  CATALOG_PAGE_SIZE,
+  CATALOG_BATCH_SIZE,
   catalogOrderBy,
   catalogWhere,
+  parseCatalogAvailability,
   parseCatalogParams,
 } from "@/lib/catalog-query";
 import { z } from "zod";
@@ -19,20 +20,22 @@ export const dynamic = "force-dynamic";
 /**
  * Catálogo público. Nunca incluye `costCup` (precio de costo, solo admin).
  * Filtros: q (texto), category, brand, min/max de precio (en la moneda del
- * producto), inStock, sort.
+ * producto), sort, availability. `page` indica cuántos lotes de 10 se devuelven
+ * desde el principio para la sección elegida.
  */
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const raw = Object.fromEntries(searchParams.entries());
   const params = parseCatalogParams(raw);
-  const where = catalogWhere(params);
+  const availability = parseCatalogAvailability(raw);
+  const page = availability === "coming-soon" ? params.comingPage : params.page;
+  const where = catalogWhere(params, availability);
 
   const [products, total] = await Promise.all([
     prisma.product.findMany({
       where,
       orderBy: catalogOrderBy(params),
-      skip: (params.page - 1) * CATALOG_PAGE_SIZE,
-      take: CATALOG_PAGE_SIZE,
+      take: page * CATALOG_BATCH_SIZE,
       select: {
         id: true,
         name: true,
@@ -73,9 +76,10 @@ export async function GET(req: Request) {
   return NextResponse.json({
     products: safe,
     total,
-    page: params.page,
-    pageSize: CATALOG_PAGE_SIZE,
-    totalPages: Math.max(1, Math.ceil(total / CATALOG_PAGE_SIZE)),
+    page,
+    pageSize: CATALOG_BATCH_SIZE,
+    totalPages: Math.max(1, Math.ceil(total / CATALOG_BATCH_SIZE)),
+    availability,
   });
 }
 

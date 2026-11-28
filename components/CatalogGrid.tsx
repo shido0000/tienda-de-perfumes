@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MagnifyingGlass, SlidersHorizontal, X } from "@phosphor-icons/react/dist/ssr";
@@ -11,10 +11,43 @@ import type { CategoryDTO, ProductDTO } from "@/lib/types";
 import { useSettings } from "@/lib/settings-context";
 import { useSiteTexts } from "@/lib/use-site-texts";
 import { cleanEditableText } from "@/lib/editable-text";
-import { catalogQueryString, type CatalogParams } from "@/lib/catalog-query";
-import { isSoldOut as isVariantSoldOut } from "@/lib/variants";
+import {
+  catalogQueryString,
+  type CatalogAvailability,
+  type CatalogParams,
+} from "@/lib/catalog-query";
 
 type Sort = "new" | "price-asc" | "price-desc" | "name";
+
+type LoadMoreState = CatalogAvailability | null;
+
+function apiQueryString(p: CatalogParams, availability: CatalogAvailability): string {
+  const base = catalogQueryString(p);
+  return base ? `${base}&availability=${availability}` : `availability=${availability}`;
+}
+
+async function fetchCatalog(
+  p: CatalogParams,
+  availability: CatalogAvailability,
+  signal: AbortSignal,
+): Promise<{ products: ProductDTO[]; total: number }> {
+  const res = await fetch(`/api/products?${apiQueryString(p, availability)}`, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return {
+    products: Array.isArray(data.products) ? data.products : [],
+    total: Number(data.total ?? 0),
+  };
+}
+
+function mergeProducts(current: ProductDTO[], incoming: ProductDTO[]): ProductDTO[] {
+  const seen = new Set(current.map((p) => p.id));
+  return [...current, ...incoming.filter((p) => !seen.has(p.id))];
+}
+
+function formatShowing(text: string, shown: number, total: number): string {
+  return text.replace("{shown}", String(shown)).replace("{total}", String(total));
+}
 
 /**
  * Catálogo con filtros combinables. Cada cambio dispara una consulta que
@@ -29,7 +62,8 @@ export function CatalogGrid({
   intro,
   initialParams,
   initialTotal,
-  initialTotalPages,
+  initialComingSoon,
+  comingTotal,
 }: {
   initialProducts: ProductDTO[];
   categories: string[];
@@ -39,7 +73,8 @@ export function CatalogGrid({
   intro?: string;
   initialParams: CatalogParams;
   initialTotal: number;
-  initialTotalPages: number;
+  initialComingSoon: ProductDTO[];
+  comingTotal: number;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState(initialParams.q);
@@ -57,17 +92,23 @@ export function CatalogGrid({
   const [max, setMax] = useState(initialParams.max === null ? "" : String(initialParams.max));
   const [sort, setSort] = useState<Sort>(initialParams.sort);
   const [page, setPage] = useState(initialParams.page);
+  const [comingPage, setComingPage] = useState(initialParams.comingPage);
 
   const [products, setProducts] = useState<ProductDTO[]>(initialProducts);
   const [total, setTotal] = useState(initialTotal);
-  const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [comingSoon, setComingSoon] = useState<ProductDTO[]>(initialComingSoon);
+  const [comingSoonTotal, setComingSoonTotal] = useState(comingTotal);
   const [loading, setLoading] = useState(false);
-  const [isPending, startTransition] = useTransition();
+  const [loadingMore, setLoadingMore] = useState<LoadMoreState>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const moreControllers = useRef<Record<CatalogAvailability, AbortController | null>>({
+    "in-stock": null,
+    "coming-soon": null,
+  });
 
   const [categories, setCategories] = useState<string[]>(initialCategories);
   const [brands, setBrands] = useState<string[]>(() =>
-    [...new Set(initialProducts.map((p) => p.brand))].sort(),
+    [...new Set([...initialProducts, ...initialComingSoon].map((p) => p.brand))].sort(),
   );
 
   // Categorías administrables: la página ya las envió por SSR, así que sólo
@@ -92,26 +133,8 @@ export function CatalogGrid({
     (min.trim() ? 1 : 0) +
     (max.trim() ? 1 : 0);
 
-  const filterKey = JSON.stringify([
-    query,
-    category,
-    brand,
-    inStock,
-    occasion,
-    gender,
-    min,
-    max,
-    sort,
-    page,
-  ]);
-  const previousFilters = useRef<string | null>(null);
-
-  useEffect(() => {
-    const previous = previousFilters.current;
-    previousFilters.current = filterKey;
-    if (previous === null || previous === filterKey) return;
-
-    const currentParams: CatalogParams = {
+  const buildParams = useCallback(
+    (overrides: Partial<CatalogParams> = {}): CatalogParams => ({
       q: query.trim(),
       category,
       brand,
@@ -122,39 +145,126 @@ export function CatalogGrid({
       max: max.trim() === "" ? null : Number(max.trim()),
       sort,
       page,
-    };
-    const qs = catalogQueryString(currentParams);
-    router.replace(qs ? `/?${qs}` : "/", { scroll: false });
+      comingPage,
+      ...overrides,
+    }),
+    [query, category, brand, inStock, occasion, gender, min, max, sort, page, comingPage],
+  );
+
+  const filterKey = JSON.stringify([
+    query,
+    category,
+    brand,
+    inStock,
+    occasion,
+    gender,
+    min,
+    max,
+    sort,
+  ]);
+  const previousFilters = useRef<string | null>(null);
+
+  const resetPages = () => {
+    setPage(1);
+    setComingPage(1);
+  };
+
+  useEffect(() => {
+    const previous = previousFilters.current;
+    previousFilters.current = filterKey;
+    if (previous === null || previous === filterKey) return;
+
+    Object.values(moreControllers.current).forEach((controller) => controller?.abort());
+    setLoadingMore(null);
 
     const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      try {
-        const res = await fetch(`/api/products?${qs}`, { signal: controller.signal });
-        const data = await res.json();
-        const list: ProductDTO[] = data.products ?? [];
-        startTransition(() => {
-          setProducts(list);
-          setTotal(Number(data.total ?? list.length));
-          setTotalPages(Number(data.totalPages ?? 1));
-          setBrands((prev) => [...new Set([...prev, ...list.map((p) => p.brand)])].sort());
-        });
-      } catch (e) {
+    const base = buildParams({ page: 1, comingPage: 1 });
+    const qs = catalogQueryString(base);
+    router.replace(qs ? `/?${qs}` : "/", { scroll: false });
+    setLoading(true);
+
+    const requests = [
+      fetchCatalog(base, "in-stock", controller.signal).then((data) => {
+        setProducts(data.products);
+        setTotal(data.total);
+        setBrands((prev) =>
+          [...new Set([...prev, ...data.products.map((p) => p.brand)])].sort(),
+        );
+      }),
+    ];
+    if (!base.inStock) {
+      requests.push(
+        fetchCatalog(base, "coming-soon", controller.signal).then((data) => {
+          setComingSoon(data.products);
+          setComingSoonTotal(data.total);
+          setBrands((prev) =>
+            [...new Set([...prev, ...data.products.map((p) => p.brand)])].sort(),
+          );
+        }),
+      );
+    }
+
+    Promise.all(requests)
+      .catch((e) => {
         if ((e as Error).name !== "AbortError") {
           setProducts([]);
           setTotal(0);
-          setTotalPages(1);
+          setComingSoon([]);
+          setComingSoonTotal(0);
         }
-      } finally {
-        setLoading(false);
-      }
-    }, 280);
+      })
+      .finally(() => setLoading(false));
 
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [filterKey, router]);
+    return () => controller.abort();
+  }, [filterKey, router, buildParams]);
+
+  useEffect(
+    () => () => {
+      Object.values(moreControllers.current).forEach((controller) => controller?.abort());
+    },
+    [],
+  );
+
+  const loadMore = async (availability: CatalogAvailability) => {
+    if (loading || loadingMore) return;
+    const currentPage = availability === "in-stock" ? page : comingPage;
+    const nextPage = currentPage + 1;
+    const params = buildParams(
+      availability === "in-stock" ? { page: nextPage } : { comingPage: nextPage },
+    );
+
+    moreControllers.current[availability]?.abort();
+    const controller = new AbortController();
+    moreControllers.current[availability] = controller;
+    setLoadingMore(availability);
+
+    try {
+      const data = await fetchCatalog(params, availability, controller.signal);
+      if (availability === "in-stock") {
+        setProducts((prev) => mergeProducts(prev, data.products));
+        setTotal(data.total);
+        setPage(nextPage);
+      } else {
+        setComingSoon((prev) => mergeProducts(prev, data.products));
+        setComingSoonTotal(data.total);
+        setComingPage(nextPage);
+      }
+      setBrands((prev) =>
+        [...new Set([...prev, ...data.products.map((p) => p.brand)])].sort(),
+      );
+      const qs = catalogQueryString(params);
+      router.replace(qs ? `/?${qs}` : "/", { scroll: false });
+    } catch (e) {
+      if ((e as Error).name !== "AbortError" && availability === "in-stock") {
+        setTotal(products.length);
+      }
+    } finally {
+      if (moreControllers.current[availability] === controller) {
+        moreControllers.current[availability] = null;
+      }
+      setLoadingMore(null);
+    }
+  };
 
   const clear = () => {
     setQuery("");
@@ -166,25 +276,13 @@ export function CatalogGrid({
     setMin("");
     setMax("");
     setSort("new");
-    setPage(1);
+    resetPages();
   };
 
-  const busy = loading || isPending;
   const filtered = activeFilters > 0 || query.trim().length > 0;
-
-  // Los perfumes agotados no se mezclan con los disponibles: van a una
-  // sección aparte ("Próximamente") para que el cliente vea primero lo que
-  // puede reservar hoy.
-  const isSoldOut = (p: ProductDTO) => isVariantSoldOut(p);
-  const available = products.filter((p) => !isSoldOut(p));
-  const comingSoon = products.filter(isSoldOut);
 
   const control =
     "rounded-control border border-line bg-surface px-3 py-2.5 text-sm text-ink transition-colors hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
-
-  const goToPage = (next: number) => {
-    setPage(Math.max(1, Math.min(totalPages, next)));
-  };
 
   const filterPanel = (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -194,7 +292,7 @@ export function CatalogGrid({
           value={category}
           onChange={(e) => {
             setCategory(e.target.value);
-            setPage(1);
+            resetPages();
           }}
           className={`${control} mt-1.5 w-full`}
         >
@@ -213,7 +311,7 @@ export function CatalogGrid({
           value={brand}
           onChange={(e) => {
             setBrand(e.target.value);
-            setPage(1);
+            resetPages();
           }}
           className={`${control} mt-1.5 w-full`}
         >
@@ -232,7 +330,7 @@ export function CatalogGrid({
           value={gender}
           onChange={(e) => {
             setGender(e.target.value);
-            setPage(1);
+            resetPages();
           }}
           className={`${control} mt-1.5 w-full`}
         >
@@ -249,7 +347,7 @@ export function CatalogGrid({
           value={occasion}
           onChange={(e) => {
             setOccasion(e.target.value);
-            setPage(1);
+            resetPages();
           }}
           className={`${control} mt-1.5 w-full`}
         >
@@ -267,7 +365,7 @@ export function CatalogGrid({
             value={min}
             onChange={(e) => {
               setMin(e.target.value.replace(/[^\d.]/g, ""));
-              setPage(1);
+              resetPages();
             }}
             placeholder={t.filterMinPrice}
             inputMode="decimal"
@@ -279,7 +377,7 @@ export function CatalogGrid({
             value={max}
             onChange={(e) => {
               setMax(e.target.value.replace(/[^\d.]/g, ""));
-              setPage(1);
+              resetPages();
             }}
             placeholder={t.filterMaxPrice}
             inputMode="decimal"
@@ -295,7 +393,7 @@ export function CatalogGrid({
           value={sort}
           onChange={(e) => {
             setSort(e.target.value as Sort);
-            setPage(1);
+            resetPages();
           }}
           className={`${control} mt-1.5 w-full`}
         >
@@ -312,7 +410,7 @@ export function CatalogGrid({
           checked={inStock}
           onChange={(e) => {
             setInStock(e.target.checked);
-            setPage(1);
+            resetPages();
           }}
           className="h-4 w-4 rounded border-line accent-primary"
         />
@@ -345,7 +443,7 @@ export function CatalogGrid({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setPage(1);
+                resetPages();
               }}
               placeholder={t.filterSearchPlaceholder}
               aria-label={t.filterSearchAria}
@@ -384,7 +482,7 @@ export function CatalogGrid({
               label={category}
               onClear={() => {
                 setCategory("all");
-                setPage(1);
+                resetPages();
               }}
             />
           )}
@@ -393,7 +491,7 @@ export function CatalogGrid({
               label={brand}
               onClear={() => {
                 setBrand("all");
-                setPage(1);
+                resetPages();
               }}
             />
           )}
@@ -402,7 +500,7 @@ export function CatalogGrid({
               label={gender === "MUJER" ? t.genderWoman : gender === "HOMBRE" ? t.genderMan : t.genderUnisex}
               onClear={() => {
                 setGender("all");
-                setPage(1);
+                resetPages();
               }}
             />
           )}
@@ -411,7 +509,7 @@ export function CatalogGrid({
               label={t.filterInStockChip}
               onClear={() => {
                 setInStock(false);
-                setPage(1);
+                resetPages();
               }}
             />
           )}
@@ -421,7 +519,7 @@ export function CatalogGrid({
               onClear={() => {
                 setMin("");
                 setMax("");
-                setPage(1);
+                resetPages();
               }}
             />
           )}
@@ -434,7 +532,7 @@ export function CatalogGrid({
         </div>
       )}
 
-      {busy && products.length === 0 ? (
+      {loading && products.length === 0 ? (
         <div className="mt-10 grid gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <div key={i}>
@@ -445,7 +543,15 @@ export function CatalogGrid({
           ))}
         </div>
       ) : products.length === 0 ? (
-        filtered ? (
+        comingSoon.length > 0 ? (
+          <div className="mt-10 rounded-card border border-dashed border-line px-6 py-10 text-center">
+            <p className="font-display text-h3 text-ink">{t.emptySearchTitle}</p>
+            <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">
+              Ahora mismo no hay unidades de lo que buscás. Mirá abajo lo que está por
+              llegar, o escribinos por WhatsApp y te avisamos.
+            </p>
+          </div>
+        ) : filtered ? (
           <div className="mt-16 flex flex-col items-center rounded-card border border-dashed border-line px-6 py-16 text-center">
             <p className="font-display text-h3 text-ink">{t.emptySearchTitle}</p>
             <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted">
@@ -472,41 +578,43 @@ export function CatalogGrid({
         )
       ) : (
         <>
-          {available.length > 0 ? (
-            <>
-              <p className="mt-6 text-xs text-muted">
-                {total} {total === 1 ? t.countProductSingular : t.countProductPlural}
-                {totalPages > 1 ? ` · página ${page} de ${totalPages}` : ""}
-              </p>
-              <div className="mt-4 grid grid-cols-1 gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3">
-                {available.map((p) => (
-                  <div key={p.id} className="h-full">
-                    <ProductCard
-                      product={p}
-                      initialSaved={wishlistIds.includes(p.id)}
-                      signedIn={signedIn}
-                    />
-                  </div>
-                ))}
+          <p className="mt-6 text-xs text-muted">
+            {formatShowing(t.catalogShowing, products.length, total)}
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3">
+            {products.map((p) => (
+              <div key={p.id} className="h-full">
+                <ProductCard
+                  product={p}
+                  initialSaved={wishlistIds.includes(p.id)}
+                  signedIn={signedIn}
+                />
               </div>
-            </>
-          ) : (
-            <div className="mt-10 rounded-card border border-dashed border-line px-6 py-10 text-center">
-              <p className="font-display text-h3 text-ink">{t.emptySearchTitle}</p>
-              <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">
-                Ahora mismo no hay unidades de lo que buscás. Mirá abajo lo que está por
-                llegar, o escribinos por WhatsApp y te avisamos.
-              </p>
+            ))}
+          </div>
+          {products.length < total && (
+            <div className="mt-10 flex justify-center">
+              <button
+                type="button"
+                onClick={() => loadMore("in-stock")}
+                disabled={loading || loadingMore !== null}
+                className={`${control} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                {loadingMore === "in-stock" ? t.catalogLoading : t.catalogLoadMore}
+              </button>
             </div>
           )}
 
-          {comingSoon.length > 0 && (
+          {!inStock && comingSoon.length > 0 && (
             <section aria-labelledby="proximamente" className="mt-20 border-t border-line pt-12">
               <h3 id="proximamente" className="text-h2 text-ink">
                 {t.comingSoonTitle}
               </h3>
               <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
                 {t.comingSoonIntro}
+              </p>
+              <p className="mt-4 text-xs text-muted">
+                {formatShowing(t.catalogShowing, comingSoon.length, comingSoonTotal)}
               </p>
               <div className="mt-6 grid grid-cols-1 gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3">
                 {comingSoon.map((p, i) => (
@@ -519,46 +627,19 @@ export function CatalogGrid({
                   </Reveal>
                 ))}
               </div>
+              {comingSoon.length < comingSoonTotal && (
+                <div className="mt-10 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => loadMore("coming-soon")}
+                    disabled={loading || loadingMore !== null}
+                    className={`${control} disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    {loadingMore === "coming-soon" ? t.catalogLoading : t.comingSoonLoadMore}
+                  </button>
+                </div>
+              )}
             </section>
-          )}
-
-          {totalPages > 1 && (
-            <nav
-              aria-label="Paginación del catálogo"
-              className="mt-10 flex flex-wrap items-center justify-center gap-2"
-            >
-              <button
-                type="button"
-                onClick={() => goToPage(page - 1)}
-                disabled={page <= 1}
-                aria-label="Página anterior"
-                className={`${control} disabled:cursor-not-allowed disabled:opacity-40`}
-              >
-                Anterior
-              </button>
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => goToPage(n)}
-                  aria-current={n === page ? "page" : undefined}
-                  className={`${control} min-w-10 px-2 text-center tabular-nums ${
-                    n === page ? "border-primary bg-primary/5 text-primary" : ""
-                  }`}
-                >
-                  {n}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => goToPage(page + 1)}
-                disabled={page >= totalPages}
-                aria-label="Página siguiente"
-                className={`${control} disabled:cursor-not-allowed disabled:opacity-40`}
-              >
-                Siguiente
-              </button>
-            </nav>
           )}
         </>
       )}

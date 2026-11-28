@@ -1,8 +1,9 @@
 import type { Prisma } from "@prisma/client";
 
-export const CATALOG_PAGE_SIZE = 12;
+export const CATALOG_BATCH_SIZE = 10;
 
 export type CatalogSort = "new" | "price-asc" | "price-desc" | "name";
+export type CatalogAvailability = "in-stock" | "coming-soon";
 
 export type CatalogParams = {
   q: string;
@@ -15,6 +16,7 @@ export type CatalogParams = {
   max: number | null;
   sort: CatalogSort;
   page: number;
+  comingPage: number;
 };
 
 type RawParams = Record<string, string | string[] | undefined>;
@@ -52,28 +54,47 @@ export function parseCatalogParams(input: RawParams): CatalogParams {
     max: max !== null && Number.isFinite(max) ? max : null,
     sort,
     page: positiveInt(first(input.page), 1, 100_000),
+    comingPage: positiveInt(first(input.comingPage), 1, 100_000),
   };
 }
 
-export function catalogWhere(p: CatalogParams): Prisma.ProductWhereInput {
+export function parseCatalogAvailability(input: RawParams): CatalogAvailability {
+  return first(input.availability) === "coming-soon" ? "coming-soon" : "in-stock";
+}
+
+export function catalogWhere(
+  p: CatalogParams,
+  availability: CatalogAvailability = "in-stock",
+): Prisma.ProductWhereInput {
+  const stockFilter: Prisma.ProductWhereInput =
+    availability === "coming-soon"
+      ? {
+          OR: [
+            {
+              variants: {
+                some: { visible: true, stock: { lte: 0 } },
+                every: { OR: [{ visible: false }, { stock: { lte: 0 } }] },
+              },
+            },
+            { variants: { none: { visible: true } }, stock: { lte: 0 } },
+          ],
+        }
+      : {
+          OR: [
+            { variants: { some: { visible: true, stock: { gt: 0 } } } },
+            {
+              variants: { none: { visible: true } },
+              OR: [{ stock: null }, { stock: { gt: 0 } }],
+            },
+          ],
+        };
+
   return {
     visible: true,
     AND: [
+      stockFilter,
       ...(p.category && p.category !== "all" ? [{ category: p.category }] : []),
       ...(p.brand && p.brand !== "all" ? [{ brand: p.brand }] : []),
-      ...(p.inStock
-        ? [
-            {
-              OR: [
-                { variants: { some: { visible: true, stock: { gt: 0 } } } },
-                {
-                  variants: { none: { visible: true } },
-                  OR: [{ stock: null }, { stock: { gt: 0 } }],
-                },
-              ],
-            },
-          ]
-        : []),
       ...(p.occasion && p.occasion !== "all"
         ? [{ OR: [{ occasion: p.occasion }, { occasion: "AMBAS" }] }]
         : []),
@@ -123,11 +144,11 @@ export function catalogWhere(p: CatalogParams): Prisma.ProductWhereInput {
   };
 }
 
-export function catalogOrderBy(p: CatalogParams): Prisma.ProductOrderByWithRelationInput {
-  if (p.sort === "price-asc") return { price: "asc" };
-  if (p.sort === "price-desc") return { price: "desc" };
-  if (p.sort === "name") return { name: "asc" };
-  return { createdAt: "desc" };
+export function catalogOrderBy(p: CatalogParams): Prisma.ProductOrderByWithRelationInput[] {
+  if (p.sort === "price-asc") return [{ price: "asc" }, { id: "asc" }];
+  if (p.sort === "price-desc") return [{ price: "desc" }, { id: "asc" }];
+  if (p.sort === "name") return [{ name: "asc" }, { id: "asc" }];
+  return [{ createdAt: "desc" }, { id: "asc" }];
 }
 
 export function catalogQueryString(p: CatalogParams): string {
@@ -142,5 +163,6 @@ export function catalogQueryString(p: CatalogParams): string {
   if (p.max !== null) params.set("max", String(p.max));
   if (p.sort !== "new") params.set("sort", p.sort);
   if (p.page > 1) params.set("page", String(p.page));
+  if (p.comingPage > 1) params.set("comingPage", String(p.comingPage));
   return params.toString();
 }

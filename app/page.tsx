@@ -17,10 +17,11 @@ import { LaunchWaitlistForm } from "@/components/LaunchWaitlistForm";
 import { getRefManager, withManagerPrice, type ManagerInfo } from "@/lib/manager";
 import type { BannerDTO, ProductDTO } from "@/lib/types";
 import {
-  CATALOG_PAGE_SIZE,
+  CATALOG_BATCH_SIZE,
   catalogOrderBy,
   catalogWhere,
   parseCatalogParams,
+  type CatalogAvailability,
   type CatalogParams,
 } from "@/lib/catalog-query";
 
@@ -29,15 +30,19 @@ export const dynamic = "force-dynamic";
 async function loadCatalog(
   manager: ManagerInfo | null,
   params: CatalogParams,
+  availability: CatalogAvailability,
 ): Promise<{ products: ProductDTO[]; total: number }> {
+  if (availability === "coming-soon" && params.inStock) {
+    return { products: [], total: 0 };
+  }
   try {
-    const where = catalogWhere(params);
+    const where = catalogWhere(params, availability);
+    const page = availability === "coming-soon" ? params.comingPage : params.page;
     const [rows, total] = await Promise.all([
       prisma.product.findMany({
         where,
         orderBy: catalogOrderBy(params),
-        skip: (params.page - 1) * CATALOG_PAGE_SIZE,
-        take: CATALOG_PAGE_SIZE,
+        take: page * CATALOG_BATCH_SIZE,
         select: {
           id: true,
           name: true,
@@ -107,27 +112,29 @@ export default async function HomePage({
   const now = new Date();
   const manager = await getRefManager().catch(() => null);
   const catalogParams = parseCatalogParams(await searchParams);
-  const [catalog, settings, user, categoryRows, homeBanners] = await Promise.all([
-    loadCatalog(manager, catalogParams),
-    getSettings(),
-    getCurrentUser().catch(() => null),
-    prisma.category
-      .findMany({ orderBy: [{ order: "asc" }, { name: "asc" }] })
-      .catch(() => []),
-    prisma.banner
-      .findMany({
-        where: {
-          visible: true,
-          placement: { in: ["HOME", "BOTH"] },
-          OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-        },
-        orderBy: [{ order: "asc" }, { createdAt: "desc" }],
-      })
-      .catch(() => []),
-  ]);
+  const [catalog, comingSoonCatalog, settings, user, categoryRows, homeBanners] =
+    await Promise.all([
+      loadCatalog(manager, catalogParams, "in-stock"),
+      loadCatalog(manager, catalogParams, "coming-soon"),
+      getSettings(),
+      getCurrentUser().catch(() => null),
+      prisma.category
+        .findMany({ orderBy: [{ order: "asc" }, { name: "asc" }] })
+        .catch(() => []),
+      prisma.banner
+        .findMany({
+          where: {
+            visible: true,
+            placement: { in: ["HOME", "BOTH"] },
+            OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+          },
+          orderBy: [{ order: "asc" }, { createdAt: "desc" }],
+        })
+        .catch(() => []),
+    ]);
 
   const products = catalog.products;
-  const totalPages = Math.max(1, Math.ceil(catalog.total / CATALOG_PAGE_SIZE));
+  const comingSoonProducts = comingSoonCatalog.products;
 
   const wishlistIds = user
     ? await prisma.wishlistItem
@@ -178,7 +185,8 @@ export default async function HomePage({
           intro={t.catalogIntro}
           initialParams={catalogParams}
           initialTotal={catalog.total}
-          initialTotalPages={totalPages}
+          initialComingSoon={comingSoonProducts}
+          comingTotal={comingSoonCatalog.total}
         />
       </div>
 
