@@ -134,10 +134,15 @@ const run = async () => {
     catalogLocation.includes("q=rosa") && catalogLocation.includes("page=2"), catalogLocation || `status ${catalogRedirect.status}`);
 
   const keepAwake = await readFile(new URL("../.github/workflows/keep-awake.yml", import.meta.url), "utf8");
-  check("Keep-awakeprogramado cada 5 minutos", keepAwake.includes("1-59/5 * * * *"));
+  check("Keep-awake programado cada 5 minutos", keepAwake.includes("1-59/5 * * * *"));
   check("Keep-awake reintenta fallos de conexión", keepAwake.includes("--retry 2") && keepAwake.includes("--retry-connrefused"));
 
-  const product = (list.json?.products ?? []).find((p) => p.stock === null || p.stock >= 2);
+  const hasStock = (p) => p.stock === null || p.stock >= 2;
+  let product = (list.json?.products ?? []).find(hasStock);
+  for (let pageNumber = 2; !product && pageNumber <= Math.min(Number(list.json?.totalPages ?? 1), 20); pageNumber++) {
+    const page = await api(`/api/products?page=${pageNumber}`);
+    product = (page.json?.products ?? []).find(hasStock);
+  }
   if (!product) {
     fail("Hay un producto con stock disponible para probar la reserva");
     return;
