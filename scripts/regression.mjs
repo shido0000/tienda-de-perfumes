@@ -51,7 +51,7 @@ const d1Query = async (sql, params = []) => {
 const jar = new Map(); // nombre -> Cookie header
 let pass = 0;
 const failures = [];
-const created = { userId: null, reservationIds: [], stockUsed: [] };
+const created = { userId: null, reservationIds: [], stockUsed: [], extraUserIds: [] };
 
 const saveCookies = (name, res) => {
   const raw = res.headers.getSetCookie?.() ?? [];
@@ -274,6 +274,29 @@ const run = async () => {
   }
   check("La API de administración sin sesión devuelve 401/403",
     [401, 403].includes((await api("/api/admin/stats")).status));
+
+  const deleteUser = (id) => api(`/api/admin/users/${id}`, { method: "DELETE", as: "admin" });
+  check("El cliente NO puede eliminar usuarios",
+    [401, 403].includes((await api(`/api/admin/users/${created.userId}`, { method: "DELETE", as: "client" })).status));
+  check("Admin no puede eliminar su propia cuenta",
+    (await deleteUser(adminLogin.json?.user?.id)).status === 409);
+  check("No se puede eliminar usuario con reservas",
+    (await deleteUser(created.userId)).status === 409);
+
+  const disposableEmail = `borrar.${stamp}@example.com`;
+  const disposable = await api("/api/auth/register", {
+    method: "POST",
+    body: { email: disposableEmail, password, name: "Borrar Regresión" },
+    as: "disposable",
+  });
+  const disposableId = disposable.json?.user?.id;
+  if (disposableId) created.extraUserIds.push(disposableId);
+  check("Crear usuario sin historial para borrar", disposable.status === 201, `status ${disposable.status}`);
+  const deleted = await deleteUser(disposableId);
+  check("Admin elimina usuario sin historial", deleted.status === 200 && deleted.json?.ok === true, `status ${deleted.status}`);
+  check("La sesión del usuario eliminado queda inválida",
+    (await api("/api/auth/me", { as: "disposable" })).status === 401);
+
   const adminPatch = (id, status) =>
     api(`/api/admin/reservations?id=${encodeURIComponent(id)}`, { method: "PATCH", as: "admin", body: { status } });
   check("PATCH de reserva con estado inválido devuelve 400",
@@ -306,7 +329,8 @@ const run = async () => {
 const cleanup = async () => {
   section("10. Limpieza de datos de prueba");
   try {
-    if (created.userId) {
+    const ids = [...new Set([created.userId, ...created.extraUserIds].filter(Boolean))];
+    if (ids.length) {
       const statements = [
         "DELETE FROM ReservationItem WHERE reservationId IN (SELECT id FROM Reservation WHERE userId = ?)",
         "DELETE FROM Reservation WHERE userId = ?",
@@ -319,8 +343,10 @@ const cleanup = async () => {
         "DELETE FROM WithdrawalRequest WHERE userId = ?",
         "DELETE FROM User WHERE id = ?",
       ];
-      for (const sql of statements) {
-        await d1Query(sql, [created.userId]).catch(() => {});
+      for (const id of ids) {
+        for (const sql of statements) {
+          await d1Query(sql, [id]).catch(() => {});
+        }
       }
       ok("Cuenta y reservas de prueba eliminadas");
     }

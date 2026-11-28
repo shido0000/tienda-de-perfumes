@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { useToast } from "@/components/ui/ToastProvider";
-import { MagnifyingGlass, ShieldCheck, UserCircle, ArrowClockwise, DownloadSimple } from "@phosphor-icons/react/dist/ssr";
+import { MagnifyingGlass, ShieldCheck, UserCircle, ArrowClockwise, DownloadSimple, Trash } from "@phosphor-icons/react/dist/ssr";
 import type { AdminUserDTO } from "@/lib/types";
 import { ROLE_LABEL } from "@/lib/types";
 
@@ -14,6 +15,7 @@ export function AdminUsers({ onMakeManager }: { onMakeManager?: (email: string, 
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = () => {
     setLoading(true);
@@ -56,6 +58,28 @@ export function AdminUsers({ onMakeManager }: { onMakeManager?: (email: string, 
       "Rol actualizado",
       `${u.email} ahora es ${ROLE_LABEL[next as keyof typeof ROLE_LABEL] ?? next}.`,
     );
+  };
+
+  const deleteUser = async (u: AdminUserDTO) => {
+    const ok = await confirm({
+      title: "Eliminar usuario",
+      description: `Se eliminará ${u.email}. Solo se permite si no tiene reservas ni historial. Esta acción no se puede deshacer.`,
+      confirmLabel: "Eliminar",
+      cancelLabel: "Cancelar",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setBusyId(u.id);
+    setError(null);
+    const res = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE" }).catch(() => null);
+    setBusyId(null);
+    if (!res?.ok) {
+      const d = await res?.json().catch(() => ({}));
+      setError(d?.error ?? "No pudimos eliminar el usuario.");
+      return;
+    }
+    setUsers((prev) => prev.filter((x) => x.id !== u.id));
+    toast.success("Usuario eliminado", `${u.email} ya no figura en la lista.`);
   };
 
   const inputClass =
@@ -201,7 +225,23 @@ export function AdminUsers({ onMakeManager }: { onMakeManager?: (email: string, 
                       >
                         Hacer gestor
                       </button>
-                    )}                  </td>
+                    )}
+                    {u.role === "CLIENT" && (
+                      <button
+                        onClick={() => deleteUser(u)}
+                        disabled={busyId === u.id || u.reservationCount > 0}
+                        title={
+                          u.reservationCount > 0
+                            ? "No se puede eliminar: tiene reservas"
+                            : "Eliminar usuario"
+                        }
+                        aria-label={`Eliminar ${u.email}`}
+                        className="ml-2 rounded-control border border-danger/40 px-3 py-1.5 text-xs text-danger transition-colors hover:border-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {busyId === u.id ? "Eliminando…" : "Eliminar"}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
           </tbody>
@@ -211,6 +251,9 @@ export function AdminUsers({ onMakeManager }: { onMakeManager?: (email: string, 
       <p className="text-xs text-muted">
         Al hacer administrador, esa persona puede entrar al panel, gestionar productos,
         reservas y ajustes. Siempre queda al menos un administrador en la tienda.
+      </p>
+      <p className="text-xs text-muted">
+        Solo se pueden eliminar clientes sin reservas ni historial; la acción no se puede deshacer.
       </p>
     </div>
   );
