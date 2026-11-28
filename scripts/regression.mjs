@@ -357,10 +357,12 @@ const run = async () => {
     check("La variante cambiada reemplaza a la anterior", changedLines.length === 1 &&
       changedLines[0].variantId === large.id && changedLines[0].quantity === 2,
       `${changedLines.length} línea(s)`);
-    const capped = await api("/api/cart", { method: "POST", as: "client", body: { productId: variantProduct.id, variantId: small.id, quantity: 999 } });
+    const capped = await api("/api/cart", { method: "POST", as: "client", body: { productId: variantProduct.id, variantId: small.id, quantity: 5 } });
     check("El carrito topa la cantidad con el stock de la variante",
       capped.status === 200 && capped.json?.quantity === 3 && capped.json?.cap === 3,
       `${capped.json?.quantity ?? "?"}/${capped.json?.cap ?? "?"}`);
+    check("El carrito rechaza más de 20 unidades",
+      (await api("/api/cart", { method: "POST", as: "client", body: { productId: variantProduct.id, variantId: small.id, quantity: 21 } })).status === 400);
 
     const variantResv = await api("/api/reservations", {
       method: "POST", as: "client",
