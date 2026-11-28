@@ -41,6 +41,7 @@ export async function GET() {
       faqs: true,
       createdAt: true,
       updatedAt: true,
+      variants: { orderBy: { ml: "asc" } },
     },
   });
 

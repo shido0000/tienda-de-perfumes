@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { BASE_CURRENCY, round2 } from "@/lib/currency";
+import { inventoryCostCup as calculateInventoryCostCup, stockUnits } from "@/lib/variants";
 
 export const dynamic = "force-dynamic";
 
@@ -84,6 +85,7 @@ export async function GET(request: Request) {
           price: true,
           costCup: true,
           currency: true,
+          variants: { select: { costCup: true, stock: true } },
         },
       }),
       prisma.user.count(),
@@ -173,18 +175,18 @@ export async function GET(request: Request) {
     .slice(0, 5);
 
   const lowStock = products
-    .filter((p) => p.stock !== null && p.stock <= 3)
-    .map((p) => ({ id: p.id, name: p.name, stock: p.stock ?? 0 }))
+    .map((p) => ({ id: p.id, name: p.name, stock: stockUnits(p) ?? 0 }))
+    .filter((p) => p.stock <= 3)
     .sort((a, b) => a.stock - b.stock)
     .slice(0, 10);
 
   const inventoryCostCup = products.reduce(
-    (sum, p) => sum + Number(p.costCup ?? 0) * (p.stock ?? 0),
+    (sum, p) => sum + calculateInventoryCostCup(p),
     0,
   );
   const inventoryRetailUsd = products.reduce(
     (sum, p) =>
-      sum + (p.stock ? convertFast(p.price, p.currency, "USD") * p.stock : 0),
+      sum + ((p.stock ?? 0) ? convertFast(p.price, p.currency, "USD") * (p.stock ?? 0) : 0),
     0,
   );
   const inventoryCostUsd = convertFast(inventoryCostCup, "CUP", "USD");

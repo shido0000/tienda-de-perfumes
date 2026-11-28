@@ -16,6 +16,8 @@
  *
  * Sale con código 1 si alguna comprobación falla.
  */
+import { readFile } from "node:fs/promises";
+
 const BASE = process.env.BASE_URL || "http://localhost:3000";
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "jonyperez1099@gmail.com";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -51,7 +53,7 @@ const d1Query = async (sql, params = []) => {
 const jar = new Map(); // nombre -> Cookie header
 let pass = 0;
 const failures = [];
-const created = { userId: null, reservationIds: [], stockUsed: [], extraUserIds: [] };
+const created = { userId: null, reservationIds: [], stockUsed: [], extraUserIds: [], productIds: [] };
 
 const saveCookies = (name, res) => {
   const raw = res.headers.getSetCookie?.() ?? [];
@@ -112,6 +114,28 @@ const run = async () => {
   const list = await api("/api/products");
   check("GET /api/products", list.status === 200 && Array.isArray(list.json?.products), `${list.json?.products?.length ?? 0} productos`);
   check("El catálogo NO expone el costo interno", !JSON.stringify(list.json).includes("costUsd"));
+  check("El catálogo informa paginación", list.json?.page === 1 && list.json?.pageSize === 12 &&
+    Number.isInteger(list.json?.total) && Number.isInteger(list.json?.totalPages),
+    `total ${list.json?.total ?? "?"} · páginas ${list.json?.totalPages ?? "?"}`);
+  check("La primera página trae como máximo 12 productos", (list.json?.products ?? []).length <= 12,
+    `${(list.json?.products ?? []).length} productos`);
+
+  const page2 = await api("/api/products?page=2");
+  const page2Ids = new Set((page2.json?.products ?? []).map((p) => p.id));
+  check("GET /api/products?page=2 responde la página 2", page2.status === 200 && page2.json?.page === 2,
+    `status ${page2.status}`);
+  check("Las páginas del catálogo no se repiten", (list.json?.total ?? 0) <= 12 ||
+    [...new Set((list.json?.products ?? []).map((p) => p.id))].every((id) => !page2Ids.has(id)),
+    `${page2Ids.size} productos en la página 2`);
+
+  const catalogRedirect = await api("/catalogo?q=rosa&page=2", { raw: true });
+  const catalogLocation = catalogRedirect.res.headers.get("location") || "";
+  check("/catalogo conserva los filtros al redirigir", [307, 308].includes(catalogRedirect.status) &&
+    catalogLocation.includes("q=rosa") && catalogLocation.includes("page=2"), catalogLocation || `status ${catalogRedirect.status}`);
+
+  const keepAwake = await readFile(new URL("../.github/workflows/keep-awake.yml", import.meta.url), "utf8");
+  check("Keep-awakeprogramado cada 5 minutos", keepAwake.includes("1-59/5 * * * *"));
+  check("Keep-awake reintenta fallos de conexión", keepAwake.includes("--retry 2") && keepAwake.includes("--retry-connrefused"));
 
   const product = (list.json?.products ?? []).find((p) => p.stock === null || p.stock >= 2);
   if (!product) {
@@ -275,6 +299,86 @@ const run = async () => {
   check("La API de administración sin sesión devuelve 401/403",
     [401, 403].includes((await api("/api/admin/stats")).status));
 
+  section("8b. Variantes con precio y stock propios");
+  const variantPayload = {
+    name: `Variantes Regresión ${stamp}`,
+    brand: "Prueba",
+    description: "Producto temporal para probar variantes en la regresión.",
+    category: "Prueba",
+    price: 999,
+    currency: "CUP",
+    costCup: 1,
+    images: [],
+    visible: true,
+    stock: 0,
+    variants: [
+      { ml: 30, price: 100, costCup: 10, stock: 3, visible: true },
+      { ml: 100, price: 250, costCup: 20, stock: 2, visible: true },
+    ],
+  };
+  const variantCreated = await api("/api/products", { method: "POST", as: "admin", body: variantPayload });
+  const variantProduct = variantCreated.json?.product;
+  if (variantProduct?.id) created.productIds.push(variantProduct.id);
+  check("Admin crea producto con variantes", variantCreated.status === 201 && variantProduct?.variants?.length === 2,
+    `status ${variantCreated.status}`);
+
+  const small = variantProduct?.variants?.find((v) => v.ml === 30);
+  const large = variantProduct?.variants?.find((v) => v.ml === 100);
+  check("El producto define precio, costo y stock por variante",
+    !!small && !!large && small.price === 100 && large.price === 250 && large.stock === 2,
+    small && large ? `${small.ml}ml=${small.price} · ${large.ml}ml=${large.price}` : "");
+
+  const publicVariant = await api(`/api/products/${variantProduct?.id ?? "no-existe"}`);
+  const publicVariantText = JSON.stringify(publicVariant.json);
+  check("El detalle público expone las variantes", publicVariant.status === 200 &&
+    publicVariant.json?.product?.variants?.length === 2);
+  check("El detalle público NO expone el costo de las variantes", !publicVariantText.includes("costCup") &&
+    !publicVariantText.includes("costUsd"));
+  check("El precio mostrado es el mínimo de las variantes visibles",
+    Math.min(...(publicVariant.json?.product?.variants ?? []).map((v) => v.price)) === 100);
+
+  if (variantProduct?.id && small && large) {
+    check("POST /api/cart elige una variante",
+      (await api("/api/cart", { method: "POST", as: "client", body: { productId: variantProduct.id, variantId: small.id, quantity: 1 } })).status === 200);
+    const cartWithVariant = await api("/api/cart", { as: "client" });
+    const variantLine = cartWithVariant.json?.items?.find((i) => i.productId === variantProduct.id);
+    check("El carrito guarda la variante elegida", variantLine?.variantId === small.id && variantLine?.variant?.ml === 30,
+      `${variantLine?.variant?.ml ?? "?"} ml`);
+
+    check("PATCH /api/cart cambia la variante sin duplicar la línea",
+      (await api("/api/cart", { method: "PATCH", as: "client", body: { productId: variantProduct.id, variantId: large.id, quantity: 2 } })).status === 200);
+    const cartChanged = await api("/api/cart", { as: "client" });
+    const changedLines = (cartChanged.json?.items ?? []).filter((i) => i.productId === variantProduct.id);
+    check("La variante cambiada reemplaza a la anterior", changedLines.length === 1 &&
+      changedLines[0].variantId === large.id && changedLines[0].quantity === 2,
+      `${changedLines.length} línea(s)`);
+    const capped = await api("/api/cart", { method: "POST", as: "client", body: { productId: variantProduct.id, variantId: small.id, quantity: 999 } });
+    check("El carrito topa la cantidad con el stock de la variante",
+      capped.status === 200 && capped.json?.quantity === 3 && capped.json?.cap === 3,
+      `${capped.json?.quantity ?? "?"}/${capped.json?.cap ?? "?"}`);
+
+    const variantResv = await api("/api/reservations", {
+      method: "POST", as: "client",
+      body: { items: [{ productId: variantProduct.id, variantId: large.id, quantity: 1 }], deliveryType: "PICKUP", paymentMethod: "CASH" },
+    });
+    const variantRes = variantResv.json?.reservation;
+    if (variantRes?.id) created.reservationIds.push(variantRes.id);
+    const variantItem = variantRes?.items?.find((i) => i.productId === variantProduct.id);
+    check("La reserva usa el precio de la variante", variantResv.status === 201 &&
+      Math.abs(Number(variantItem?.priceOriginal) - 250) < 0.01,
+      `${variantItem?.priceOriginal ?? "?"} ${variantRes?.currency ?? ""}`);
+    check("La reserva nombra la variante elegida", String(variantItem?.name ?? "").includes("100 ml"),
+      variantItem?.name ?? "");
+    check("El stock se descuenta por variante", Number(large.stock) === 2 &&
+      publicVariant.json?.product?.variants?.find((v) => v.id === large.id)?.stock === 2 &&
+      (await api(`/api/products/${variantProduct.id}`)).json?.product?.variants?.find((v) => v.id === large.id)?.stock === 1);
+    check("Pedir más stock del que tiene la variante devuelve 409",
+      [409, 400].includes((await api("/api/reservations", {
+        method: "POST", as: "client",
+        body: { items: [{ productId: variantProduct.id, variantId: small.id, quantity: 999 }], deliveryType: "PICKUP", paymentMethod: "CASH" },
+      })).status));
+  }
+
   const deleteUser = (id) => api(`/api/admin/users/${id}`, { method: "DELETE", as: "admin" });
   check("El cliente NO puede eliminar usuarios",
     [401, 403].includes((await api(`/api/admin/users/${created.userId}`, { method: "DELETE", as: "client" })).status));
@@ -350,6 +454,22 @@ const cleanup = async () => {
       }
       ok("Cuenta y reservas de prueba eliminadas");
     }
+    for (const productId of created.productIds) {
+      const statements = [
+        "DELETE FROM ComboItem WHERE productId = ?",
+        "DELETE FROM ReservationItem WHERE productId = ?",
+        "DELETE FROM CartItem WHERE productId = ?",
+        "DELETE FROM WishlistItem WHERE productId = ?",
+        "DELETE FROM StockAlert WHERE productId = ?",
+        "DELETE FROM Review WHERE productId = ?",
+        "DELETE FROM ProductVariant WHERE productId = ?",
+        "DELETE FROM Product WHERE id = ?",
+      ];
+      for (const sql of statements) {
+        await d1Query(sql, [productId]).catch(() => {});
+      }
+    }
+    if (created.productIds.length) ok("Producto temporal de variantes eliminado");
     for (const { productId, quantity } of created.stockUsed) {
       await d1Query("UPDATE Product SET stock = stock + ? WHERE id = ?", [quantity, productId]);
     }

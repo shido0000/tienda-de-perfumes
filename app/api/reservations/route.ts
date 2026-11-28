@@ -28,6 +28,7 @@ const createSchema = z.object({
     .array(
       z.object({
         productId: z.string().min(1),
+        variantId: z.string().nullable().optional(),
         quantity: z.number().int().min(1).max(20),
       }),
     )
@@ -106,6 +107,26 @@ export async function POST(req: Request) {
     );
   }
 
+  const variantIds = [
+    ...new Set(directItems.map((i) => i.variantId).filter((id): id is string => Boolean(id))),
+  ];
+  const variants = variantIds.length
+    ? await prisma.productVariant.findMany({
+        where: { id: { in: variantIds }, visible: true },
+        select: { id: true, productId: true, ml: true, price: true, stock: true },
+      })
+    : [];
+  const variantById = new Map(variants.map((v) => [v.id, v]));
+  const badVariant = directItems.find(
+    (i) => i.variantId && variantById.get(i.variantId)?.productId !== i.productId,
+  );
+  if (badVariant) {
+    return NextResponse.json(
+      { error: "Una variante del carrito ya no está disponible." },
+      { status: 409 },
+    );
+  }
+
   const comboIds = [...new Set(comboRequests.map((i) => comboIdOf(i.productId)))];
   const combos = comboIds.length
     ? await prisma.combo.findMany({
@@ -125,6 +146,8 @@ export async function POST(req: Request) {
   type OrderLine = {
     productId: string | null;
     comboId: string | null;
+    variantId: string | null;
+    variantMl: number | null;
     name: string;
     brand: string;
     priceOriginal: number;
@@ -139,9 +162,8 @@ export async function POST(req: Request) {
 
   const lines: OrderLine[] = directItems.map((item) => {
     const product = products.find((p) => p.id === item.productId)!;
-    // Si el cliente llegó por el enlace de un gestor, paga el precio con
-    // recargo y ese recargo es la ganancia del gestor.
-    const baseOriginal = Number(product.price);
+    const variant = item.variantId ? variantById.get(item.variantId) ?? null : null;
+    const baseOriginal = Number(variant?.price ?? product.price);
     const priceOriginal = markedPrice(baseOriginal, manager);
     const priceConverted = convert(
       priceOriginal,
@@ -158,7 +180,9 @@ export async function POST(req: Request) {
     return {
       productId: product.id,
       comboId: null,
-      name: product.name,
+      variantId: variant?.id ?? null,
+      variantMl: variant?.ml ?? null,
+      name: variant ? `${product.name} ${variant.ml} ml` : product.name,
       brand: product.brand,
       priceOriginal,
       currencyOriginal: product.currency,
@@ -166,7 +190,7 @@ export async function POST(req: Request) {
       managerMarkupConverted: markupConverted,
       orderCurrency: orderCurrency.code,
       quantity: item.quantity,
-      stock: product.stock,
+      stock: variant?.stock ?? product.stock,
     };
   });
 
@@ -179,6 +203,8 @@ export async function POST(req: Request) {
     lines.push({
       productId: null,
       comboId: combo.id,
+      variantId: null,
+      variantMl: null,
       name: combo.title,
       brand: "Oferta",
       priceOriginal,
@@ -202,18 +228,35 @@ export async function POST(req: Request) {
   }
 
   // Demanda total de stock por producto: líneas sueltas + componentes de combos.
-  const demand = new Map<string, { quantity: number; name: string; stock: number | null }>();
-  const addDemand = (product: { id: string; name: string; stock: number | null }, qty: number) => {
-    const current = demand.get(product.id);
-    demand.set(product.id, {
+  const demand = new Map<
+    string,
+    {
+      quantity: number;
+      name: string;
+      stock: number | null;
+      productId: string;
+      variantId: string | null;
+    }
+  >();
+  const addDemand = (
+    product: { id: string; name: string; stock: number | null },
+    qty: number,
+    variant?: { id: string; ml: number; stock: number } | null,
+  ) => {
+    const key = variant ? `v:${variant.id}` : `p:${product.id}`;
+    const current = demand.get(key);
+    demand.set(key, {
       quantity: (current?.quantity ?? 0) + qty,
-      name: product.name,
-      stock: product.stock,
+      name: variant ? `${product.name} ${variant.ml} ml` : product.name,
+      stock: variant?.stock ?? product.stock,
+      productId: product.id,
+      variantId: variant?.id ?? null,
     });
   };
   for (const item of directItems) {
     const product = products.find((p) => p.id === item.productId)!;
-    addDemand(product, item.quantity);
+    const variant = item.variantId ? variantById.get(item.variantId) ?? null : null;
+    addDemand(product, item.quantity, variant);
   }
   for (const item of comboRequests) {
     const combo = comboById.get(comboIdOf(item.productId))!;
@@ -344,6 +387,8 @@ export async function POST(req: Request) {
           create: lines.map((l) => ({
             productId: l.productId,
             comboId: l.comboId,
+            variantId: l.variantId,
+            variantMl: l.variantMl,
             name: l.name,
             brand: l.brand,
             priceOriginal: l.priceOriginal,
@@ -369,12 +414,17 @@ export async function POST(req: Request) {
   // entre la comprobación y ahora, el updateMany afecta 0 filas y deshacemos.
   // Se recorre la DEMANDA calculada, así un combo descuenta el stock de cada
   // producto que lo compone.
-  for (const [productId, need] of demand) {
+  for (const need of demand.values()) {
     if (need.stock === null) continue;
-    const moved = await prisma.product.updateMany({
-      where: { id: productId, stock: { gte: need.quantity } },
-      data: { stock: { decrement: need.quantity } },
-    });
+    const moved = need.variantId
+      ? await prisma.productVariant.updateMany({
+          where: { id: need.variantId, stock: { gte: need.quantity } },
+          data: { stock: { decrement: need.quantity } },
+        })
+      : await prisma.product.updateMany({
+          where: { id: need.productId, stock: { gte: need.quantity } },
+          data: { stock: { decrement: need.quantity } },
+        });
     if (moved.count === 0) {
       await prisma.reservation
         .delete({ where: { id: reservation.id } })

@@ -1,3 +1,12 @@
+export type ProductVariantDTO = {
+  id: string;
+  ml: number;
+  price: number;
+  costCup?: number | null;
+  stock: number;
+  visible?: boolean;
+};
+
 export type ProductDTO = {
   id: string;
   name: string;
@@ -23,6 +32,7 @@ export type ProductDTO = {
   gender?: string | null;
   /** Preguntas frecuentes cargadas por la tienda para este perfume. */
   faqs?: ProductFaqItem[];
+  variants?: ProductVariantDTO[];
 };
 
 /** Una pregunta frecuente de la ficha del perfume. */

@@ -16,64 +16,99 @@ import { ReviewsShowcase } from "@/components/ReviewsShowcase";
 import { LaunchWaitlistForm } from "@/components/LaunchWaitlistForm";
 import { getRefManager, withManagerPrice, type ManagerInfo } from "@/lib/manager";
 import type { BannerDTO, ProductDTO } from "@/lib/types";
+import {
+  CATALOG_PAGE_SIZE,
+  catalogOrderBy,
+  catalogWhere,
+  parseCatalogParams,
+  type CatalogParams,
+} from "@/lib/catalog-query";
 
 export const dynamic = "force-dynamic";
 
-async function loadCatalog(manager: ManagerInfo | null): Promise<ProductDTO[]> {
+async function loadCatalog(
+  manager: ManagerInfo | null,
+  params: CatalogParams,
+): Promise<{ products: ProductDTO[]; total: number }> {
   try {
-    const products = await prisma.product.findMany({
-      where: { visible: true },
-      orderBy: { createdAt: "asc" },
-      select: {
-        id: true,
-        name: true,
-        brand: true,
-        description: true,
-        category: true,
-        categoryId: true,
-        notes: true,
-        gender: true,
-        price: true,
-        compareAtPrice: true,
-        currency: true,
-        images: true,
-        visible: true,
-        stock: true,
-      },
-    });
-    return products.map<ProductDTO>((p) => ({
-      id: p.id,
-      name: p.name,
-      brand: p.brand,
-      description: p.description,
-      category: p.category,
-      categoryId: p.categoryId,
-      notes: p.notes,
-      gender: p.gender,
-      price: Number(p.price),
-      compareAtPrice: p.compareAtPrice === null ? null : Number(p.compareAtPrice),
-      currency: p.currency,
-      // La tarjeta solo muestra la primera foto: la servimos por /api/img para
-      // que el navegador la cachee y el HTML no cargue megabytes en base64.
-      images: publicImages(p.id, p.images).slice(0, 1),
-      visible: p.visible,
-      stock: p.stock,
-    }))
-    // Con un enlace de gestor, el catálogo se muestra con su recargo.
-    .map((p) => withManagerPrice(p, manager));
+    const where = catalogWhere(params);
+    const [rows, total] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        orderBy: catalogOrderBy(params),
+        skip: (params.page - 1) * CATALOG_PAGE_SIZE,
+        take: CATALOG_PAGE_SIZE,
+        select: {
+          id: true,
+          name: true,
+          brand: true,
+          description: true,
+          category: true,
+          categoryId: true,
+          notes: true,
+          gender: true,
+          price: true,
+          compareAtPrice: true,
+          currency: true,
+          images: true,
+          visible: true,
+          stock: true,
+          duration: true,
+          occasion: true,
+          variants: {
+            where: { visible: true },
+            orderBy: { ml: "asc" },
+            select: { id: true, ml: true, price: true, stock: true, visible: true },
+          },
+        },
+      }),
+      prisma.product.count({ where }),
+    ]);
+    const products = rows
+      .map<ProductDTO>((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        description: p.description,
+        category: p.category,
+        categoryId: p.categoryId,
+        notes: p.notes,
+        gender: p.gender,
+        price: Number(p.price),
+        compareAtPrice: p.compareAtPrice === null ? null : Number(p.compareAtPrice),
+        currency: p.currency,
+        images: publicImages(p.id, p.images).slice(0, 1),
+        visible: p.visible,
+        stock: p.stock,
+        duration: p.duration,
+        occasion: p.occasion,
+        variants: p.variants.map((v) => ({
+          id: v.id,
+          ml: v.ml,
+          price: Number(v.price),
+          stock: v.stock,
+          visible: v.visible,
+        })),
+      }))
+      .map((p) => withManagerPrice(p, manager));
+    return { products, total };
   } catch (error) {
-    // Base fría (deploy nuevo, seed sin correr): mostramos estado vacío.
     console.error("[home] no se pudo leer el catálogo:", (error as Error).message);
-    return [];
+    return { products: [], total: 0 };
   }
 }
 
-export default async function HomePage() {
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   await ensureReady();
   const now = new Date();
   const manager = await getRefManager().catch(() => null);
-  const [products, settings, user, categoryRows, homeBanners] = await Promise.all([
-    loadCatalog(manager),
+  const catalogParams = parseCatalogParams(await searchParams);
+  const [catalog, settings, user, categoryRows, homeBanners] = await Promise.all([
+    loadCatalog(manager, catalogParams),
     getSettings(),
     getCurrentUser().catch(() => null),
     prisma.category
@@ -90,6 +125,9 @@ export default async function HomePage() {
       })
       .catch(() => []),
   ]);
+
+  const products = catalog.products;
+  const totalPages = Math.max(1, Math.ceil(catalog.total / CATALOG_PAGE_SIZE));
 
   const wishlistIds = user
     ? await prisma.wishlistItem
@@ -138,6 +176,9 @@ export default async function HomePage() {
           signedIn={Boolean(user)}
           title={t.catalogTitle}
           intro={t.catalogIntro}
+          initialParams={catalogParams}
+          initialTotal={catalog.total}
+          initialTotalPages={totalPages}
         />
       </div>
 

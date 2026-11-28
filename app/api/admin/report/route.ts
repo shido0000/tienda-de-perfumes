@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { convert } from "@/lib/currency";
+import { inventoryCostCup as calculateInventoryCostCup, stockUnits } from "@/lib/variants";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +27,10 @@ export async function GET(req: Request) {
   const [settings, products, combos, banners, categories, reservations, users, campaigns] =
     await Promise.all([
       getSettings(),
-      prisma.product.findMany({ orderBy: { createdAt: "desc" } }),
+      prisma.product.findMany({
+        orderBy: { createdAt: "desc" },
+        include: { variants: true },
+      }),
       prisma.combo
         .findMany({
           orderBy: [{ order: "asc" }, { createdAt: "desc" }],
@@ -100,7 +104,7 @@ export async function GET(req: Request) {
 
   // El costo de compra se carga en CUP, la misma moneda que el precio de venta.
   const inventoryCostCup = products.reduce(
-    (s, p) => s + Number(p.costCup ?? 0) * (p.stock ?? 0),
+    (s, p) => s + calculateInventoryCostCup(p),
     0,
   );
   const inventoryCostUsd = toUsd(inventoryCostCup, "CUP");
@@ -136,7 +140,10 @@ export async function GET(req: Request) {
       campaigns: campaigns.length,
       inventoryCostUsd: money(inventoryCostUsd, "USD"),
       inventoryCost: money(convert(inventoryCostCup, "CUP", display, settings.currencies)),
-      lowStock: products.filter((p) => p.stock !== null && p.stock <= 3).length,
+      lowStock: products.filter((p) => {
+        const stock = stockUnits(p);
+        return stock !== null && stock <= 3;
+      }).length,
     },
     byStatus,
     byDelivery,
@@ -149,9 +156,17 @@ export async function GET(req: Request) {
       category: p.category,
       price: Number(p.price),
       currency: p.currency,
-      stock: p.stock,
+      stock: stockUnits(p),
       visible: p.visible,
       costCup: p.costCup === null ? null : Number(p.costCup),
+      variants: p.variants.map((v) => ({
+        id: v.id,
+        ml: v.ml,
+        price: Number(v.price),
+        costCup: v.costCup === null ? null : Number(v.costCup),
+        stock: v.stock,
+        visible: v.visible,
+      })),
     })),
     combos: combos.map((c) => ({
       id: c.id,

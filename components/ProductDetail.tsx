@@ -8,6 +8,7 @@ import { useCart } from "@/lib/cart-context";
 import { usePrice } from "@/lib/use-price";
 import { useSettings } from "@/lib/settings-context";
 import { GENDER_LABEL, OCCASION_LABEL, type ProductDTO } from "@/lib/types";
+import { displayPrice, displayVariants } from "@/lib/variants";
 import { StockAlertForm } from "./StockAlertForm";
 import { SafeImage } from "@/components/SafeImage";
 import { ReviewsBlock } from "./ReviewsBlock";
@@ -33,8 +34,12 @@ export function ProductDetail({
   const [saved, setSaved] = useState(initialSaved);
   const [added, setAdded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-
-  const soldOut = product.stock !== null && product.stock <= 0;
+  const variants = displayVariants(product);
+  const [variantId, setVariantId] = useState(variants[0]?.id ?? "");
+  const selectedVariant = variants.find((v) => v.id === variantId) ?? variants[0] ?? null;
+  const viewPrice = selectedVariant?.price ?? displayPrice(product);
+  const viewStock = selectedVariant?.stock ?? product.stock;
+  const soldOut = viewStock !== null && viewStock <= 0;
 
   const toggleWishlist = async () => {
     if (!signedIn) {
@@ -105,11 +110,11 @@ export function ProductDetail({
           <h1 className="mt-3 text-h2 text-ink">{product.name}</h1>
 
           <p className="mt-4 font-display text-2xl tabular-nums text-primary">
-            {price(product.price, product.currency)}
+            {price(viewPrice, product.currency)}
           </p>
-          {priceSecond(product.price, product.currency) && (
+          {priceSecond(viewPrice, product.currency) && (
             <p className="mt-0.5 text-sm tabular-nums text-muted">
-              {priceSecond(product.price, product.currency)}
+              {priceSecond(viewPrice, product.currency)}
             </p>
           )}
           <p className="mt-1 text-xs text-muted">
@@ -147,6 +152,34 @@ export function ProductDetail({
             </div>
           )}
 
+          {variants.length > 0 && (
+            <div className="mt-6">
+              <p className="text-xs font-medium text-muted">Elegí el tamaño</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {variants.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    disabled={v.stock <= 0}
+                    aria-pressed={selectedVariant?.id === v.id}
+                    onClick={() => {
+                      setVariantId(v.id);
+                      setQty(1);
+                      setAdded(false);
+                    }}
+                    className={`rounded-control border px-3 py-2 text-sm tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      selectedVariant?.id === v.id
+                        ? "border-primary bg-primary/5 text-primary"
+                        : "border-line text-ink hover:border-primary/60"
+                    }`}
+                  >
+                    {v.ml} ml · {price(v.price, product.currency)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <div className="flex items-center rounded-control border border-line">
               <button
@@ -160,7 +193,7 @@ export function ProductDetail({
                 {qty}
               </span>
               <button
-                onClick={() => setQty((q) => Math.min(product.stock ?? 20, 20, q + 1))}
+                onClick={() => setQty((q) => Math.min(viewStock ?? 20, 20, q + 1))}
                 aria-label={t.pdQuantityPlus}
                 className="px-3 py-2 text-lg leading-none text-ink transition-colors hover:text-primary"
               >
@@ -173,12 +206,16 @@ export function ProductDetail({
                 add(
                   {
                     productId: product.id,
-                    name: product.name,
+                    variantId: selectedVariant?.id ?? null,
+                    variantMl: selectedVariant?.ml ?? null,
+                    name: selectedVariant
+                      ? `${product.name} ${selectedVariant.ml} ml`
+                      : product.name,
                     brand: product.brand,
-                    price: product.price,
+                    price: viewPrice,
                     currency: product.currency,
                     image: product.images[0] ?? null,
-                    stock: product.stock,
+                    stock: viewStock,
                   },
                   qty,
                 );

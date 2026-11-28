@@ -47,7 +47,11 @@ export default async function AdminPage() {
   }
 
   const [productRows, reservationRows, settings, comboRows, bannerRows] = await Promise.all([
-    prisma.product.findMany({ orderBy: { createdAt: "desc" }, take: 200 }),
+    prisma.product.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      include: { variants: { orderBy: { ml: "asc" } } },
+    }),
     prisma.reservation.findMany({
       include: { items: true, user: { select: { email: true, name: true, phone: true } } },
       orderBy: { createdAt: "desc" },
@@ -88,6 +92,14 @@ export default async function AdminPage() {
     duration: p.duration,
     occasion: p.occasion,
     faqs: normalizeFaqs(p.faqs),
+    variants: p.variants.map((v) => ({
+      id: v.id,
+      ml: v.ml,
+      price: Number(v.price),
+      costCup: v.costCup === null ? null : Number(v.costCup),
+      stock: v.stock,
+      visible: v.visible,
+    })),
   }));
 
   const combos: ComboDTO[] = comboRows.map((c) => ({

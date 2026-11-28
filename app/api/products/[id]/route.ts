@@ -6,6 +6,7 @@ import { withPublicImages } from "@/lib/image-url";
 import { handleRestock } from "@/lib/restock";
 import { getRefManager, withManagerPrice } from "@/lib/manager";
 import { stringifyJson } from "@/lib/json";
+import { variantsInputSchema } from "@/lib/variant-schema";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,7 @@ const patchSchema = z.object({
     )
     .max(15)
     .optional(),
+  variants: variantsInputSchema,
 });
 
 export async function GET(
@@ -45,6 +47,13 @@ export async function GET(
   const { id } = await params;
   const product = await prisma.product.findFirst({
     where: { id, visible: true },
+    include: {
+      variants: {
+        where: { visible: true },
+        orderBy: { ml: "asc" },
+        select: { id: true, ml: true, price: true, stock: true, visible: true },
+      },
+    },
   });
   if (!product) {
     return NextResponse.json({ error: "Producto no encontrado" }, { status: 404 });
@@ -77,7 +86,7 @@ export async function PATCH(
 
   // Una categoría vacía llega como "" desde el formulario: se guarda como null
   // para no romper la relación con Category.
-  const { images, faqs, ...fields } = parsed.data;
+  const { images, faqs, variants, ...fields } = parsed.data;
   const data = {
     ...fields,
     ...(fields.categoryId === "" ? { categoryId: null } : {}),
@@ -92,10 +101,58 @@ export async function PATCH(
   });
 
   const product = await prisma.product
-    .update({ where: { id }, data })
+    .update({
+      where: { id },
+      data,
+      include: { variants: { orderBy: { ml: "asc" } } },
+    })
     .catch(() => null);
 
   if (!product) {
+    return NextResponse.json({ error: "Producto no encontrado" }, { status: 404 });
+  }
+
+  if (variants) {
+    const current = await prisma.productVariant.findMany({
+      where: { productId: id },
+      select: { id: true },
+    });
+    const keepIds = new Set(variants.map((v) => v.id).filter((v): v is string => Boolean(v)));
+    const removedIds = current.filter((v) => !keepIds.has(v.id)).map((v) => v.id);
+    if (removedIds.length) {
+      await prisma.cartItem.deleteMany({ where: { variantId: { in: removedIds } } });
+      await prisma.reservationItem.updateMany({
+        where: { variantId: { in: removedIds } },
+        data: { variantId: null },
+      });
+      await prisma.productVariant.deleteMany({
+        where: { id: { in: removedIds }, productId: id },
+      });
+    }
+    for (const v of variants) {
+      const variantData = {
+        ml: v.ml,
+        price: v.price,
+        costCup: v.costCup ?? null,
+        stock: v.stock,
+        visible: v.visible ?? true,
+      };
+      if (v.id) {
+        await prisma.productVariant.updateMany({
+          where: { id: v.id, productId: id },
+          data: variantData,
+        });
+      } else {
+        await prisma.productVariant.create({ data: { productId: id, ...variantData } });
+      }
+    }
+  }
+
+  const saved = await prisma.product.findUnique({
+    where: { id },
+    include: { variants: { orderBy: { ml: "asc" } } },
+  });
+  if (!saved) {
     return NextResponse.json({ error: "Producto no encontrado" }, { status: 404 });
   }
 
@@ -109,7 +166,7 @@ export async function PATCH(
   });
 
   // Decimal -> number: el panel formatea el precio con .toFixed().
-  return NextResponse.json({ product: normalizeProduct(product), restock });
+  return NextResponse.json({ product: normalizeProduct(saved), restock });
 }
 
 export async function DELETE(

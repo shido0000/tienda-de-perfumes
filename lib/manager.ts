@@ -108,19 +108,30 @@ export function markupOf(price: number, manager: ManagerInfo | null): number {
  * Aplica el recargo a cualquier objeto con `price` (y `compareAtPrice`, que
  * también se sube para que la rebaja siga siendo coherente).
  */
-export function withManagerPrice<T extends { price: number; compareAtPrice?: number | null }>(
-  product: T,
-  manager: ManagerInfo | null,
-): T {
+export function withManagerPrice<
+  T extends {
+    price: unknown;
+    compareAtPrice?: unknown;
+    variants?: { price: unknown }[];
+  },
+>(product: T, manager: ManagerInfo | null): T {
   if (!manager) return product;
   return {
     ...product,
-    price: markedPrice(product.price, manager),
+    price: markedPrice(Number(product.price), manager),
     compareAtPrice:
       product.compareAtPrice === null || product.compareAtPrice === undefined
         ? product.compareAtPrice
-        : markedPrice(product.compareAtPrice, manager),
-  };
+        : markedPrice(Number(product.compareAtPrice), manager),
+    ...(product.variants
+      ? {
+          variants: product.variants.map((v) => ({
+            ...v,
+            price: markedPrice(Number(v.price), manager),
+          })),
+        }
+      : {}),
+  } as T;
 }
 
 /** Código legible y estable para un gestor nuevo (mayúsculas y números). */

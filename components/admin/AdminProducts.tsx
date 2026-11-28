@@ -21,6 +21,23 @@ import { useToast } from "@/components/ui/ToastProvider";
 
 const MAX_BYTES = 1_500_000;
 
+type VariantDraft = {
+  id?: string;
+  ml: string;
+  price: string;
+  costCup: string;
+  stock: string;
+  visible: boolean;
+};
+
+const emptyVariant = (): VariantDraft => ({
+  ml: "",
+  price: "",
+  costCup: "",
+  stock: "0",
+  visible: true,
+});
+
 type Draft = {
   name: string;
   brand: string;
@@ -38,6 +55,7 @@ type Draft = {
   gender: string;
   /** Preguntas frecuentes de este perfume. Se cargan una por una. */
   faqs: { q: string; a: string }[];
+  variants: VariantDraft[];
   visible: boolean;
 };
 
@@ -55,6 +73,7 @@ const emptyDraft: Draft = {
   occasion: "",
   gender: "UNISEX",
   faqs: [],
+  variants: [],
   visible: true,
 };
 
@@ -84,6 +103,19 @@ function cupLabel(amount: number): string {
  * distinta de CUP que la tienda tenga configurada), sólo para referencia del
  * panel. Si no hay otra moneda se muestra igual el precio en CUP.
  */
+function variantDrafts(p: ProductDTO): VariantDraft[] {
+  return (p.variants ?? [])
+    .map((v) => ({
+      id: v.id,
+      ml: String(v.ml),
+      price: String(v.price),
+      costCup: v.costCup === null || v.costCup === undefined ? "" : String(v.costCup),
+      stock: String(v.stock),
+      visible: v.visible !== false,
+    }))
+    .sort((a, b) => Number(a.ml) - Number(b.ml));
+}
+
 function otherPrice(amountCup: number, currencies: Currency[]): string {
   const other = currencies.find((c) => c.code.toUpperCase() !== "CUP");
   if (!other || !other.rate) return cupLabel(amountCup);
@@ -145,6 +177,7 @@ export function AdminProducts({
       occasion: p.occasion ?? "",
       gender: p.gender ?? "UNISEX",
       faqs: p.faqs ?? [],
+      variants: variantDrafts(p),
       visible: p.visible,
     });
     setError(null);
@@ -172,6 +205,7 @@ export function AdminProducts({
       occasion: p.occasion ?? "",
       gender: p.gender ?? "UNISEX",
       faqs: p.faqs ?? [],
+      variants: variantDrafts(p),
       visible: false,
     });
     setError(null);
@@ -220,6 +254,46 @@ export function AdminProducts({
       setError("El stock debe ser un número entero mayor o igual a cero.");
       return;
     }
+
+    const variants = draft.variants
+      .filter((v) => v.ml.trim() || v.price.trim() || v.costCup.trim() || v.stock.trim())
+      .map((v) => ({
+        ...(v.id ? { id: v.id } : {}),
+        ml: Number(v.ml),
+        price: Number(v.price),
+        costCup: v.costCup.trim() === "" ? null : Number(v.costCup),
+        stock: v.stock.trim() === "" ? 0 : Number(v.stock),
+        visible: v.visible,
+      }));
+    const seenMl = new Set<number>();
+    for (const v of variants) {
+      if (!Number.isInteger(v.ml) || v.ml <= 0) {
+        setError("Cada variante necesita una cantidad de ml entera mayor a cero.");
+        return;
+      }
+      if (!Number.isFinite(v.price) || v.price <= 0) {
+        setError("Cada variante necesita un precio de venta mayor a cero.");
+        return;
+      }
+      if (v.costCup !== null && (!Number.isFinite(v.costCup) || v.costCup < 0)) {
+        setError("El costo de cada variante debe ser mayor o igual a cero.");
+        return;
+      }
+      if (!Number.isInteger(v.stock) || v.stock < 0) {
+        setError("El stock de cada variante debe ser un entero mayor o igual a cero.");
+        return;
+      }
+      if (seenMl.has(v.ml)) {
+        setError("No puede haber dos variantes con la misma cantidad de ml.");
+        return;
+      }
+      seenMl.add(v.ml);
+    }
+    if (variants.length > 20) {
+      setError("Como máximo 20 variantes por producto.");
+      return;
+    }
+
     const category = categories.find((c) => c.id === draft.categoryId);
     if (!category) {
       setError("Elegí una categoría para el producto.");
@@ -244,6 +318,7 @@ export function AdminProducts({
       occasion: (draft.occasion as "DIA" | "NOCHE" | "AMBAS") || null,
       gender: (draft.gender as "HOMBRE" | "MUJER" | "UNISEX") || "UNISEX",
       faqs: draft.faqs.filter((f) => f.q.trim() && f.a.trim()),
+      variants,
     };
 
     const res = await fetch(
@@ -317,6 +392,12 @@ export function AdminProducts({
 
   /** Precio en la moneda de referencia del visitante, sólo informativo. */
   const priceOther = (p: ProductDTO) => otherPrice(priceCup(p), currencies);
+
+  const variantSummary = (p: ProductDTO) =>
+    (p.variants ?? [])
+      .filter((v) => v.visible !== false)
+      .map((v) => `${v.ml} ml`)
+      .join(" · ");
 
   const stockBadge = (p: ProductDTO) => {
     if (p.stock === null) return <span className="text-muted">Sin control</span>;
@@ -512,6 +593,151 @@ export function AdminProducts({
             </select>
           </label>
         </div>
+
+        <fieldset className="mt-4 rounded-control border border-line bg-bg p-3">
+          <legend className="px-1 text-xs font-medium text-muted">Variantes por ml</legend>
+          <p className="text-[11px] text-muted">
+            Cada tamaño tiene su propio precio de venta, costo y stock. Si no cargás variantes,
+            se usa el precio y stock de arriba.
+          </p>
+
+          {draft.variants.length === 0 && (
+            <p className="mt-2 text-xs text-muted">Este producto no tiene variantes.</p>
+          )}
+
+          <div className="mt-2 space-y-2">
+            {draft.variants.map((v, i) => (
+              <div
+                key={v.id ?? `new-${i}`}
+                className="grid grid-cols-2 gap-2 rounded-control border border-line bg-surface p-2 sm:grid-cols-5"
+              >
+                <label className="block">
+                  <span className="text-[10px] uppercase tracking-wide text-muted">ml</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={v.ml}
+                    aria-label={`Mililitros de la variante ${i + 1}`}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        variants: d.variants.map((x, j) =>
+                          j === i ? { ...x, ml: e.target.value } : x,
+                        ),
+                      }))
+                    }
+                    className={`${inputClass} mt-1 tabular-nums`}
+                    placeholder="50"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] uppercase tracking-wide text-muted">Venta</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={v.price}
+                    aria-label={`Precio de venta de la variante ${i + 1}`}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        variants: d.variants.map((x, j) =>
+                          j === i ? { ...x, price: e.target.value } : x,
+                        ),
+                      }))
+                    }
+                    className={`${inputClass} mt-1 tabular-nums`}
+                    placeholder="25.00"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] uppercase tracking-wide text-muted">Costo</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={v.costCup}
+                    aria-label={`Costo de la variante ${i + 1}`}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        variants: d.variants.map((x, j) =>
+                          j === i ? { ...x, costCup: e.target.value } : x,
+                        ),
+                      }))
+                    }
+                    className={`${inputClass} mt-1 tabular-nums`}
+                    placeholder="Opcional"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] uppercase tracking-wide text-muted">Stock</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={v.stock}
+                    aria-label={`Stock de la variante ${i + 1}`}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        variants: d.variants.map((x, j) =>
+                          j === i ? { ...x, stock: e.target.value } : x,
+                        ),
+                      }))
+                    }
+                    className={`${inputClass} mt-1 tabular-nums`}
+                  />
+                </label>
+                <div className="flex items-end justify-between gap-1">
+                  <label className="flex items-center gap-1 pb-2 text-[10px] text-muted">
+                    <input
+                      type="checkbox"
+                      checked={v.visible}
+                      aria-label={`Variante ${i + 1} visible`}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          variants: d.variants.map((x, j) =>
+                            j === i ? { ...x, visible: e.target.checked } : x,
+                          ),
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-line accent-primary"
+                    />
+                    Visible
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`Quitar la variante ${i + 1}`}
+                    onClick={() =>
+                      setDraft((d) => ({
+                        ...d,
+                        variants: d.variants.filter((_, j) => j !== i),
+                      }))
+                    }
+                    className="mb-1 rounded-control p-1.5 text-muted transition-colors hover:text-danger"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {draft.variants.length < 20 && (
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((d) => ({ ...d, variants: [...d.variants, emptyVariant()] }))
+              }
+              className="mt-2 flex items-center gap-1.5 rounded-control border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-primary hover:text-primary"
+            >
+              <Plus size={13} /> Agregar variante
+            </button>
+          )}
+        </fieldset>
 
         <fieldset className="mt-4 rounded-control border border-line bg-bg p-3">
           <legend className="px-1 text-xs font-medium text-muted">
@@ -718,6 +944,9 @@ export function AdminProducts({
                   <p className="truncate text-xs text-muted">
                     {p.brand} · {p.category}
                   </p>
+                  {variantSummary(p) && (
+                    <p className="truncate text-[11px] text-primary">{variantSummary(p)}</p>
+                  )}
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                     <span className="tabular-nums font-medium text-ink">
                       {cupLabel(priceCup(p))}
@@ -758,6 +987,11 @@ export function AdminProducts({
                       <td className="px-4 py-3">
                         <span className="font-medium text-ink">{p.name}</span>
                         <span className="block text-xs text-muted">{p.brand}</span>
+                        {variantSummary(p) && (
+                          <span className="block text-[11px] text-primary">
+                            {variantSummary(p)}
+                          </span>
+                        )}
                         {!p.visible && (
                           <span className="mt-1 inline-block rounded-full bg-danger/10 px-2 py-0.5 text-[10px] text-danger">
                             Oculto

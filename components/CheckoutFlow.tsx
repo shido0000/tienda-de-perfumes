@@ -12,7 +12,7 @@ import {
   Storefront,
   Truck,
 } from "@phosphor-icons/react/dist/ssr";
-import { useCart } from "@/lib/cart-context";
+import { isComboLine, useCart } from "@/lib/cart-context";
 import { useSettings } from "@/lib/settings-context";
 import { convert, formatMoney, findCurrency } from "@/lib/currency";
 import type { ReservationDTO } from "@/lib/types";
@@ -153,7 +153,11 @@ export function CheckoutFlow() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items: lines.map((l) => ({ productId: l.productId, quantity: l.quantity })),
+          items: lines.map((l) => ({
+            productId: l.productId,
+            variantId: isComboLine(l) ? null : l.variantId ?? null,
+            quantity: l.quantity,
+          })),
           deliveryType,
           paymentMethod,
           address: deliveryType === "DELIVERY" ? address.trim() : null,

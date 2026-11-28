@@ -34,6 +34,19 @@ export function normalizeProduct<
     out.faqs = normalizeFaqs((p as { faqs?: unknown }).faqs);
   }
 
+  if ("variants" in p && Array.isArray(p.variants)) {
+    out.variants = p.variants.map((v: Record<string, unknown>) => ({
+      ...v,
+      price: Number(v.price),
+      ...("costCup" in v
+        ? {
+            costCup:
+              v.costCup === null || v.costCup === undefined ? null : Number(v.costCup),
+          }
+        : {}),
+    }));
+  }
+
   return out as Omit<T, "price" | "compareAtPrice" | "costCup"> & {
     price: number;
     compareAtPrice: number | null;

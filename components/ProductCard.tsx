@@ -8,6 +8,7 @@ import { useCart } from "@/lib/cart-context";
 import { usePrice } from "@/lib/use-price";
 import { useSettings } from "@/lib/settings-context";
 import { GENDER_LABEL, type ProductDTO } from "@/lib/types";
+import { displayPrice, displayVariants, isSoldOut, stockUnits } from "@/lib/variants";
 import { SafeImage } from "@/components/SafeImage";
 
 export function ProductCard({
@@ -61,11 +62,15 @@ export function ProductCard({
     window.setTimeout(() => setAdded(false), 1600);
   };
 
-  const soldOut = product.stock !== null && product.stock <= 0;
-  const secondPrice = priceSecond(product.price, product.currency);
+  const variants = displayVariants(product);
+  const hasVariants = variants.length > 0;
+  const viewPrice = displayPrice(product);
+  const viewStock = stockUnits(product);
+  const soldOut = isSoldOut(product);
+  const secondPrice = priceSecond(viewPrice, product.currency);
   const rebaja =
-    product.compareAtPrice && product.compareAtPrice > product.price
-      ? product.compareAtPrice - product.price
+    product.compareAtPrice && product.compareAtPrice > viewPrice
+      ? product.compareAtPrice - viewPrice
       : 0;
 
   return (
@@ -121,11 +126,24 @@ export function ProductCard({
         <p className="mt-2 line-clamp-2 min-h-[2.9em] text-sm leading-relaxed text-muted">
           {product.notes ?? product.description}
         </p>
+        {hasVariants && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {variants.map((v) => (
+              <span
+                key={v.id}
+                className="rounded-full border border-line px-2 py-0.5 text-[10px] text-muted"
+              >
+                {v.ml} ml
+              </span>
+            ))}
+          </div>
+        )}
 
         <div className="mt-3 flex min-h-[2rem] flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <span className="flex flex-wrap items-baseline gap-2">
             <span className="font-display text-xl tabular-nums text-primary">
-              {price(product.price, product.currency)}
+              {hasVariants ? "desde " : ""}
+              {price(viewPrice, product.currency)}
             </span>
             {rebaja > 0 && (
               <span className="text-xs tabular-nums text-muted line-through">
@@ -139,10 +157,10 @@ export function ProductCard({
           <span className="text-[11px] text-muted">
             {soldOut
               ? t.pdSoldOut
-              : product.stock !== null && !settings.showStock
+              : viewStock !== null && !settings.showStock
                 ? t.pdAvailable
-                : product.stock !== null
-                  ? `${product.stock} ${t.pdStockAvailable}`
+                : viewStock !== null
+                  ? `${viewStock} ${t.pdStockAvailable}`
                   : product.category}
           </span>
         </div>
@@ -157,15 +175,25 @@ export function ProductCard({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={addToCart}
-          disabled={soldOut}
-          className="mt-auto flex w-full items-center justify-center gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-sm text-ink transition-[transform,border-color,color,box-shadow] duration-200 ease-theme hover:-translate-y-0.5 hover:border-primary hover:text-primary hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
-        >
-          <Bag size={16} weight="duotone" />
-          {soldOut ? t.pdSoldOut : added ? t.pdAdded : t.pdAddCart}
-        </button>
+        {hasVariants ? (
+          <Link
+            href={`/producto/${product.id}`}
+            className="mt-auto flex w-full items-center justify-center gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-sm text-ink transition-[transform,border-color,color,box-shadow] duration-200 ease-theme hover:-translate-y-0.5 hover:border-primary hover:text-primary hover:shadow-sm"
+          >
+            <Bag size={16} weight="duotone" />
+            {soldOut ? t.pdSoldOut : "Elegí el tamaño"}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={addToCart}
+            disabled={soldOut}
+            className="mt-auto flex w-full items-center justify-center gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-sm text-ink transition-[transform,border-color,color,box-shadow] duration-200 ease-theme hover:-translate-y-0.5 hover:border-primary hover:text-primary hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
+          >
+            <Bag size={16} weight="duotone" />
+            {soldOut ? t.pdSoldOut : added ? t.pdAdded : t.pdAddCart}
+          </button>
+        )}
         {error && <p className="mt-2 text-xs text-danger">{error}</p>}
       </div>
     </article>

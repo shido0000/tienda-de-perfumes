@@ -12,6 +12,7 @@ import {
   PLATFORM_LABEL,
   ROLE_LABEL,
 } from "@/lib/types";
+import { inventoryCostCup as calculateInventoryCostCup, stockUnits } from "@/lib/variants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +39,10 @@ export async function GET(req: Request) {
   const [settings, products, combos, banners, categories, reservations, users, campaigns] =
     await Promise.all([
       getSettings(),
-      prisma.product.findMany({ orderBy: { createdAt: "desc" } }),
+      prisma.product.findMany({
+        orderBy: { createdAt: "desc" },
+        include: { variants: true },
+      }),
       prisma.combo
         .findMany({
           orderBy: [{ order: "asc" }, { createdAt: "desc" }],
@@ -74,7 +78,7 @@ export async function GET(req: Request) {
   const ticketUsd = active.length ? revenueUsd / active.length : 0;
 
   // El costo de compra se carga en CUP, la misma moneda que el precio de venta.
-  const inventoryCostCup = products.reduce((s, p) => s + Number(p.costCup ?? 0) * (p.stock ?? 0), 0);
+  const inventoryCostCup = products.reduce((s, p) => s + calculateInventoryCostCup(p), 0);
   const inventoryCostUsd = toUsd(inventoryCostCup, "CUP");
 
   const soldMap = new Map<string, { qty: number; usd: number }>();
@@ -251,7 +255,15 @@ export async function GET(req: Request) {
     { label: "Productos activos", value: `${products.filter((p) => p.visible).length} / ${products.length}` },
     { label: "Costo del inventario", value: money(inventoryCostUsd) },
     { label: "Ofertas / banners", value: `${combos.length} / ${banners.length}` },
-    { label: "Por reponer (≤3)", value: String(products.filter((p) => p.stock !== null && p.stock <= 3).length) },
+    {
+      label: "Por reponer (≤3)",
+      value: String(
+        products.filter((p) => {
+          const stock = stockUnits(p);
+          return stock !== null && stock <= 3;
+        }).length,
+      ),
+    },
   ]);
 
   heading(`Ventas de los últimos ${days} días (${display})`);
@@ -283,7 +295,7 @@ export async function GET(req: Request) {
     products.map((p) => [
       p.name,
       p.brand,
-      p.stock === null ? "Libre" : String(p.stock),
+      stockUnits(p) === null ? "Libre" : String(stockUnits(p)),
       formatMoney(toDisplay(Number(p.price), p.currency), display),
     ]),
     [contentW - 250, 110, 60, 80],

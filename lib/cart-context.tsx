@@ -40,6 +40,8 @@ export type StoreSettings = {
 export type CartLine = {
   /** Para combos es `combo:<id>`, para productos es el id del producto. */
   productId: string;
+  variantId?: string | null;
+  variantMl?: number | null;
   quantity: number;
   name: string;
   brand: string;
@@ -123,13 +125,15 @@ export function CartProvider({
           .filter((i: any) => i.product)
           .map((i: any) => ({
             productId: i.productId,
+            variantId: i.variantId ?? null,
+            variantMl: i.variant?.ml ?? null,
             quantity: i.quantity,
             name: i.product.name,
             brand: i.product.brand,
-            price: Number(i.product.price),
+            price: Number(i.variant?.price ?? i.product.price),
             currency: i.product.currency,
             image: i.product.images?.[0] ?? null,
-            stock: i.product.stock ?? null,
+            stock: i.variant?.stock ?? i.product.stock ?? null,
           }));
         if (!cancelled) {
           setLines((prev) => (serverLines.length ? serverLines : prev));
@@ -153,7 +157,7 @@ export function CartProvider({
   }, [lines, ready]);
 
   const sync = useCallback(
-    (productId: string, quantity: number) => {
+    (productId: string, quantity: number, variantId?: string | null) => {
       if (!signedIn) return;
       // Los combos no se guardan en el carrito del servidor (el servidor sólo
       // conoce productos sueltos); viven en el navegador y se envían al
@@ -163,14 +167,14 @@ export function CartProvider({
         fetch(`/api/cart?productId=${encodeURIComponent(productId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ productId, quantity: 0 }),
+          body: JSON.stringify({ productId, quantity: 0, variantId: variantId ?? null }),
         }).catch(() => {});
         return;
       }
       fetch("/api/cart", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ productId, quantity }),
+        body: JSON.stringify({ productId, quantity, variantId: variantId ?? null }),
       }).catch(() => {});
     },
     [signedIn],
@@ -208,17 +212,27 @@ export function CartProvider({
       setLines((prev) => {
         const existing = prev.find((l) => l.productId === line.productId);
         if (existing) {
-          const cap = capFor(existing);
-          const nextQty = Math.min(cap, existing.quantity + quantity);
-          sync(line.productId, nextQty);
+          const sameVariant = (existing.variantId ?? null) === (line.variantId ?? null);
+          const stock = sameVariant ? line.stock ?? existing.stock : line.stock;
+          const cap = capFor({ stock });
+          const nextQty = Math.min(cap, sameVariant ? existing.quantity + quantity : quantity);
+          sync(line.productId, nextQty, line.variantId);
           return prev.map((l) =>
-            l.productId === line.productId ? { ...l, quantity: nextQty, stock: existing.stock } : l,
+            l.productId === line.productId
+              ? {
+                  ...l,
+                  quantity: nextQty,
+                  stock,
+                  variantId: line.variantId ?? null,
+                  variantMl: line.variantMl ?? null,
+                }
+              : l,
           );
         }
         const cap = capFor(line);
         const nextQty = Math.min(cap, Math.max(0, quantity));
         if (nextQty <= 0) return prev;
-        sync(line.productId, nextQty);
+        sync(line.productId, nextQty, line.variantId);
         return [...prev, { ...line, quantity: nextQty }];
       });
     },
@@ -231,7 +245,7 @@ export function CartProvider({
         const line = prev.find((l) => l.productId === productId);
         const cap = line ? capFor(line) : 20;
         const q = Math.max(0, Math.min(cap, quantity));
-        sync(productId, q);
+        sync(productId, q, line?.variantId);
         return q === 0
           ? prev.filter((l) => l.productId !== productId)
           : prev.map((l) => (l.productId === productId ? { ...l, quantity: q } : l));

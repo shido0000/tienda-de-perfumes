@@ -2,7 +2,7 @@ name: Keep Render awake
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "1-59/5 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -20,5 +20,6 @@ jobs:
           SITE_URL: ${{ vars.RENDER_SITE_URL }}
         run: |
           test -n "$SITE_URL"
-          curl --fail --silent --show-error --connect-timeout 15 --max-time 120 \
-            "${SITE_URL%/}/api/health" >/dev/null
+          curl --location --fail --silent --show-error --connect-timeout 15 --max-time 180 \
+            --retry 2 --retry-delay 5 --retry-connrefused \
+            "${SITE_URL%/}/api/health?keepawake=${{ github.run_id }}" >/dev/null

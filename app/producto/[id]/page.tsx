@@ -8,6 +8,7 @@ import { ProductDetail } from "@/components/ProductDetail";
 import { normalizeFaqs } from "@/lib/normalize-product";
 import { publicImages } from "@/lib/image-url";
 import { getRefManager, withManagerPrice } from "@/lib/manager";
+import { displayPrice, isSoldOut } from "@/lib/variants";
 
 /** Convierte la galería (posiblemente base64) a URLs absolutas y cacheables. */
 function absoluteImages(productId: string, images: unknown, base?: string): string[] {
@@ -65,6 +66,12 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const product = await prisma.product.findFirst({
     where: { id, visible: true },
+    include: {
+      variants: {
+        where: { visible: true },
+        orderBy: { ml: "asc" },
+      },
+    },
   });
   if (!product) notFound();
 
@@ -89,6 +96,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     where: { ...base, category: { not: product.category } },
     orderBy: { createdAt: "desc" },
     take: 2,
+    include: { variants: { where: { visible: true }, orderBy: { ml: "asc" } } },
   });
   let suggestions = different;
   if (suggestions.length < 2) {
@@ -96,6 +104,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
       where: { ...base, id: { notIn: [product.id, ...different.map((p) => p.id)] } },
       orderBy: { createdAt: "desc" },
       take: 2 - suggestions.length,
+      include: { variants: { where: { visible: true }, orderBy: { ml: "asc" } } },
     });
     suggestions = [...suggestions, ...same];
   }
@@ -119,6 +128,13 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     occasion: p.occasion,
     gender: p.gender,
     faqs: normalizeFaqs(p.faqs),
+    variants: p.variants.map((v) => ({
+      id: v.id,
+      ml: v.ml,
+      price: Number(v.price),
+      stock: v.stock,
+      visible: v.visible,
+    })),
   });
 
   // JSON-LD: ficha del producto + preguntas frecuentes. Es lo que hace que
@@ -138,12 +154,11 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     ...(siteBase ? { url: `${siteBase}/producto/${product.id}` } : {}),
     offers: {
       "@type": "Offer",
-      price: Number(product.price),
+      price: displayPrice({ price: Number(product.price), variants: product.variants }),
       priceCurrency: product.currency,
-      availability:
-        product.stock === null || product.stock > 0
-          ? "https://schema.org/InStock"
-          : "https://schema.org/OutOfStock",
+      availability: isSoldOut({ price: Number(product.price), variants: product.variants })
+        ? "https://schema.org/OutOfStock"
+        : "https://schema.org/InStock",
       ...(siteBase ? { url: `${siteBase}/producto/${product.id}` } : {}),
     },
   };
