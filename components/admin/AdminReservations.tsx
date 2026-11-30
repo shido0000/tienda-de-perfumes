@@ -16,12 +16,8 @@ import {
   DELIVERY_LABEL,
   PAYMENT_LABEL,
   STATUS_LABEL,
-  type ReservationDTO,
+  type AdminReservation,
 } from "@/lib/types";
-
-type AdminReservation = ReservationDTO & {
-  user: { email: string; name: string | null; phone: string | null };
-};
 
 const STATUS_OPTIONS = [
   "PENDING",
@@ -170,6 +166,21 @@ export function AdminReservations({
                       {PAYMENT_LABEL[r.paymentMethod] ?? r.paymentMethod}
                     </span>
                   </p>
+                  {r.manager ? (
+                    <p className="sm:col-span-2">
+                      Vendida vía gestor:{" "}
+                      <span className="text-ink">
+                        {r.manager.name ?? r.manager.email}
+                      </span>{" "}
+                      · ganancia del gestor:{" "}
+                      <span className="text-ink tabular-nums">
+                        {formatMoney(r.managerCommission, cur)}
+                      </span>
+                      {r.manager.code ? ` · enlace /r/${r.manager.code}` : ""}
+                    </p>
+                  ) : (
+                    <p className="sm:col-span-2">Venta directa de la tienda</p>
+                  )}
                   {r.address && <p className="sm:col-span-2">Dirección: {r.address}</p>}
                   {r.user.phone && (
                     <p className="sm:col-span-2">

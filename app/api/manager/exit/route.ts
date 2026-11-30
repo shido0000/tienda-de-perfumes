@@ -17,7 +17,11 @@ export async function POST(req: NextRequest) {
   if (to) {
     try {
       const u = new URL(to);
-      if (u.host === req.nextUrl.host) target = u;
+      // El host público viene en x-forwarded-host/host: req.nextUrl.host es la
+      // dirección interna de escucha (0.0.0.0:3000 en Render) y nunca coincide.
+      const forwarded = req.headers.get("x-forwarded-host")?.split(",")[0].trim();
+      const host = forwarded ?? req.headers.get("host")?.trim() ?? req.nextUrl.host;
+      if (u.host === host) target = u;
     } catch {
       /* referer inválido: volvemos a la portada */
     }

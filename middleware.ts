@@ -30,12 +30,26 @@ export const config = {
   matcher: ["/((?!api|_next/static|_next/image|favicon.ico|icons|sw.js|manifest).*)"],
 };
 
-/** ¿La visita viene de fuera de la tienda (barra de direcciones, WhatsApp, Google)? */
+/**
+ * ¿La visita viene de fuera de la tienda (barra de direcciones, WhatsApp, Google)?
+ *
+ * El host se toma de `x-forwarded-host` / `host` y no de `req.nextUrl.host`:
+ * al arrancar con `next start -H 0.0.0.0` (Render) `nextUrl.host` es la
+ * dirección interna de escucha, nunca el dominio público, así que comparar
+ * contra él hacia que TODA navegación contara como llegada externa y se
+ * borrara la cookie del gestor en la primera página que veía el cliente.
+ */
+function requestHost(req: NextRequest): string {
+  const forwarded = req.headers.get("x-forwarded-host")?.split(",")[0].trim();
+  if (forwarded) return forwarded;
+  return req.headers.get("host")?.trim() ?? req.nextUrl.host;
+}
+
 function isExternalLanding(req: NextRequest): boolean {
   const referer = req.headers.get("referer");
   if (!referer) return true;
   try {
-    return new URL(referer).host !== req.nextUrl.host;
+    return new URL(referer).host !== requestHost(req);
   } catch {
     return true;
   }

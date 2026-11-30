@@ -150,6 +150,15 @@ export type ReservationDTO = {
   items: ReservationItemDTO[];
 };
 
+/** Reserva tal como la ve el panel de administración. */
+export type AdminReservation = ReservationDTO & {
+  user: { email: string; name: string | null; phone: string | null };
+  /** Gestor por cuyo enlace entró el cliente, si la venta le corresponde. */
+  manager: { name: string | null; email: string; code: string | null } | null;
+  managerCommission: number;
+  managerSurcharge: number;
+};
+
 export const STATUS_LABEL: Record<string, string> = {
   PENDING: "Pendiente de confirmación",
   CONFIRMED: "Confirmada",
