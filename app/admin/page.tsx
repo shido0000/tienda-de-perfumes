@@ -7,7 +7,7 @@ import { getSettings } from "@/lib/settings";
 import { AdminPanel } from "@/components/admin/AdminPanel";
 import { normalizeFaqs } from "@/lib/normalize-product";
 import { publicImages } from "@/lib/image-url";
-import type { BannerDTO, ComboDTO, ProductDTO, ReservationDTO } from "@/lib/types";
+import type { AdminReservation, BannerDTO, ComboDTO, ProductDTO } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +53,11 @@ export default async function AdminPage() {
       include: { variants: { orderBy: { ml: "asc" } } },
     }),
     prisma.reservation.findMany({
-      include: { items: true, user: { select: { email: true, name: true, phone: true } } },
+      include: {
+        items: true,
+        user: { select: { email: true, name: true, phone: true } },
+        manager: { select: { name: true, email: true, managerCode: true } },
+      },
       orderBy: { createdAt: "desc" },
       take: 100,
     }),
@@ -136,9 +140,7 @@ export default async function AdminPage() {
     endsAt: b.endsAt ? b.endsAt.toISOString() : null,
   }));
 
-  const reservations: (ReservationDTO & {
-    user: { email: string; name: string | null; phone: string | null };
-  })[] = reservationRows.map((r) => ({
+  const reservations: AdminReservation[] = reservationRows.map((r) => ({
     id: r.id,
     code: r.code,
     currency: r.currency,
@@ -154,6 +156,11 @@ export default async function AdminPage() {
     customerNote: r.customerNote,
     createdAt: r.createdAt.toISOString(),
     user: r.user,
+    manager: r.manager
+      ? { name: r.manager.name, email: r.manager.email, code: r.manager.managerCode }
+      : null,
+    managerCommission: Number(r.managerCommission),
+    managerSurcharge: Number(r.managerSurcharge),
     items: r.items.map((i) => ({
       id: i.id,
       name: i.name,

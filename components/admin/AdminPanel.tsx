@@ -45,7 +45,7 @@ import { AdminReviews } from "./AdminReviews";
 import { AdminCashClose } from "./AdminCashClose";
 import { AdminAudience } from "./AdminAudience";
 import type { Currency } from "@/lib/currency";
-import type { BannerDTO, CategoryDTO, ComboDTO, ProductDTO, ReservationDTO } from "@/lib/types";
+import type { AdminReservation, BannerDTO, CategoryDTO, ComboDTO, ProductDTO } from "@/lib/types";
 
 type Tab =
   | "dashboard"
@@ -101,9 +101,7 @@ export function AdminPanel({
   products: ProductDTO[];
   combos: ComboDTO[];
   banners: BannerDTO[];
-  reservations: (ReservationDTO & {
-    user: { email: string; name: string | null; phone: string | null };
-  })[];
+  reservations: AdminReservation[];
   settings: React.ComponentProps<typeof AdminSettings>["initial"] & { currencies: Currency[] };
   content: ContentForm;
 }) {

@@ -24,6 +24,7 @@ export async function GET(req: Request) {
     include: {
       items: true,
       user: { select: { email: true, name: true } },
+      manager: { select: { name: true, email: true, managerCode: true } },
     },
     orderBy: { createdAt: "desc" },
   });
