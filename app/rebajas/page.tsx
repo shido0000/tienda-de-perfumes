@@ -44,7 +44,7 @@ export default async function SalePage() {
       price: Number(p.price),
       compareAtPrice: p.compareAtPrice === null ? null : Number(p.compareAtPrice),
       currency: p.currency,
-      images: publicImages(p.id, p.images),
+      images: publicImages(p.id, p.images, p.updatedAt),
       visible: p.visible,
       stock: p.stock,
     }))

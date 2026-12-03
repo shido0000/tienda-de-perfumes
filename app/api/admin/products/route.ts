@@ -28,6 +28,7 @@ export async function GET() {
       description: true,
       category: true,
       categoryId: true,
+      gender: true,
       notes: true,
       price: true,
       compareAtPrice: true,
@@ -49,7 +50,8 @@ export async function GET() {
     products: products.map((p) =>
       normalizeProduct({
         ...p,
-        images: publicImages(p.id, p.images),
+        images: publicImages(p.id, p.images, p.updatedAt),
+        gender: p.gender ?? "UNISEX",
         duration: p.duration ?? null,
         occasion: p.occasion ?? null,
         faqs: p.faqs,

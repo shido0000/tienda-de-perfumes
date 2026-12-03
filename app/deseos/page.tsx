@@ -28,7 +28,7 @@ export default async function WishlistPage() {
     notes: p.notes,
     price: Number(p.price),
     currency: p.currency,
-    images: publicImages(p.id, p.images),
+    images: publicImages(p.id, p.images, p.updatedAt),
     visible: p.visible,
     stock: p.stock,
   }));
