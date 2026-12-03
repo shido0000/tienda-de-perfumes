@@ -11,11 +11,12 @@
  * Nada de precachear HTML dinámico: servir una portada vieja desde caché haría
  * que el cliente viera precios y stock desactualizados.
  */
-const VERSION = "mistmood-v6";
+const VERSION = "mistmood-v7";
 const STATIC_CACHE = `${VERSION}-static`;
 const OFFLINE_CACHE = `${VERSION}-offline`;
 const OFFLINE_URL = "/offline";
-const PRECACHE = ["/offline", "/icons/icon-192.png", "/icons/icon-512.png"];
+const WAKE_URL = "/cargando.html";
+const PRECACHE = ["/offline", WAKE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -93,11 +94,17 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Navegaciones: red primero, /offline si no hay conexión.
+  //
+  // Plan free de Render: el servicio se duerme tras 15 min sin tráfico y,
+  // mientras levanta (~1 min), su proxy responde 502/503 con la pantalla
+  // genérica de Render. En ese caso mostramos nuestra página /cargando.html
+  // (cacheada), que sondea la URL original y se recarga sola al despertar.
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
+        let res;
         try {
-          return await fetch(req);
+          res = await fetch(req);
         } catch {
           const cache = await caches.open(OFFLINE_CACHE);
           const offline = await cache.match(OFFLINE_URL);
@@ -108,6 +115,12 @@ self.addEventListener("fetch", (event) => {
             })
           );
         }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          const cache = await caches.open(OFFLINE_CACHE);
+          const waking = await cache.match(WAKE_URL);
+          if (waking) return waking;
+        }
+        return res;
       })(),
     );
   }
