@@ -48,6 +48,7 @@ export async function GET(req: Request) {
         compareAtPrice: true,
         currency: true,
         images: true,
+        updatedAt: true,
         visible: true,
         stock: true,
         duration: true,
@@ -68,7 +69,7 @@ export async function GET(req: Request) {
     withManagerPrice(
       normalizeProduct({
         ...product,
-        images: publicImages(product.id, product.images).slice(0, 1),
+        images: publicImages(product.id, product.images, product.updatedAt).slice(0, 1),
       }),
       manager,
     ),

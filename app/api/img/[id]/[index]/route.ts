@@ -41,8 +41,13 @@ export async function GET(
   }
 
   // Una URL externa (http/https): redirigimos para no duplicar tráfico.
+  // Response.redirect exige URL absoluta (con una relativa lanza 500), así que
+  // se usa el header Location, que sí acepta rutas relativas.
   if (!url.startsWith("data:")) {
-    return Response.redirect(url, 302);
+    // Fila corrupta: se llegó a guardar la propia URL /api/img en la BD (bug
+    // histórico del editor). Redirigir acá sería un bucle infinito.
+    if (url.startsWith("/api/img/")) return new Response("Imagen no encontrada", { status: 404 });
+    return new Response(null, { status: 302, headers: { Location: url } });
   }
 
   const match = DATA_URL.exec(url);
@@ -57,9 +62,10 @@ export async function GET(
     status: 200,
     headers: {
       "Content-Type": mime,
-      // El contenido de una posición concreta no cambia; si el dueño reemplaza
-      // la foto, la URL se pide con un `?v` nuevo desde el panel.
-      "Cache-Control": "public, max-age=31536000, immutable",
+      // El contenido de una posición concreta se considera estable, pero si el
+      // dueño reemplaza la foto la URL nueva lleva un `?v` (updatedAt) distinto
+      // y el navegador pide la versión fresca. 1 día cubre a quien entre sin `?v`.
+      "Cache-Control": "public, max-age=86400",
       "Content-Length": String(buffer.byteLength),
     },
   });

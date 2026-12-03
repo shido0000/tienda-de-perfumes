@@ -5,7 +5,7 @@ import { normalizeProduct } from "@/lib/normalize-product";
 import { withPublicImages } from "@/lib/image-url";
 import { handleRestock } from "@/lib/restock";
 import { getRefManager, withManagerPrice } from "@/lib/manager";
-import { stringifyJson } from "@/lib/json";
+import { stringifyJson, parseJson } from "@/lib/json";
 import { variantsInputSchema } from "@/lib/variant-schema";
 import { z } from "zod";
 
@@ -87,11 +87,30 @@ export async function PATCH(
   // Una categoría vacía llega como "" desde el formulario: se guarda como null
   // para no romper la relación con Category.
   const { images, faqs, variants, ...fields } = parsed.data;
+
+  // El panel ve las fotos como /api/img/{id}/{n} (nunca el data URL crudo).
+  // Si al editar no se tocó la foto, vuelve esa MISMA URL: guardarla tal cual
+  // reemplazaría el base64 original en la BD y la imagen se rompería (la ruta
+  // terminaría redirigiéndose a sí misma). Se resuelve a lo que hay guardado.
+  let imagesToSave = images;
+  if (images) {
+    const currentRow = await prisma.product
+      .findUnique({ where: { id }, select: { images: true } })
+      .catch(() => null);
+    const stored = parseJson<string[]>(currentRow?.images, []);
+    imagesToSave = images.map((url) => {
+      const match = /^\/api\/img\/[^/]+(?:\/(\d+))?$/.exec(url);
+      if (!match) return url;
+      const storedIndex = match[1] !== undefined ? Number(match[1]) : 0;
+      return (Array.isArray(stored) && stored[storedIndex]) || url;
+    });
+  }
+
   const data = {
     ...fields,
     ...(fields.categoryId === "" ? { categoryId: null } : {}),
     ...(fields.currency ? { currency: fields.currency.toUpperCase() } : {}),
-    ...(images ? { images: stringifyJson(images) } : {}),
+    ...(imagesToSave ? { images: stringifyJson(imagesToSave) } : {}),
     ...(faqs ? { faqs: stringifyJson(faqs) } : {}),
   };
 

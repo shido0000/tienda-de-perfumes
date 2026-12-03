@@ -39,6 +39,7 @@ export async function SaleSection({
         compareAtPrice: true,
         currency: true,
         images: true,
+        updatedAt: true,
         visible: true,
         stock: true,
       },
@@ -59,7 +60,7 @@ export async function SaleSection({
         price: Number(p.price),
         compareAtPrice: p.compareAtPrice === null ? null : Number(p.compareAtPrice),
         currency: p.currency,
-        images: publicImages(p.id, p.images).slice(0, 1),
+        images: publicImages(p.id, p.images, p.updatedAt).slice(0, 1),
         visible: p.visible,
         stock: p.stock,
       }))

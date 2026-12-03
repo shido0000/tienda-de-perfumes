@@ -11,8 +11,13 @@ import { getRefManager, withManagerPrice } from "@/lib/manager";
 import { displayPrice, isSoldOut } from "@/lib/variants";
 
 /** Convierte la galería (posiblemente base64) a URLs absolutas y cacheables. */
-function absoluteImages(productId: string, images: unknown, base?: string): string[] {
-  const pub = publicImages(productId, images).filter((u) => !String(u).startsWith("data:"));
+function absoluteImages(
+  productId: string,
+  images: unknown,
+  base?: string,
+  updatedAt?: unknown,
+): string[] {
+  const pub = publicImages(productId, images, updatedAt).filter((u) => !String(u).startsWith("data:"));
   if (!base) return pub;
   return pub.map((u) => (/^https?:\/\//i.test(u) ? u : `${base}${u.startsWith("/") ? "" : "/"}${u}`));
 }
@@ -42,7 +47,7 @@ export async function generateMetadata({
   const url = base ? `${base}/producto/${product.id}` : undefined;
   const notes = product.notes?.trim() ? ` · ${product.notes.trim()}` : "";
   const title = `${product.name} — ${product.brand}`;
-  const ogImages = absoluteImages(product.id, product.images, base);
+  const ogImages = absoluteImages(product.id, product.images, base, product.updatedAt);
   const description =
     (product.description?.trim() || "").slice(0, 300) ||
     `${product.name} de ${product.brand}, disponible para reservar en ${settings.brand}.${notes}`;
@@ -121,7 +126,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     notes: p.notes,
     price: Number(p.price),
     currency: p.currency,
-    images: publicImages(p.id, p.images),
+    images: publicImages(p.id, p.images, p.updatedAt),
     visible: p.visible,
     stock: p.stock,
     duration: p.duration,
@@ -149,7 +154,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     description: product.description,
     category: product.category,
     ...(product.images.length
-      ? { image: absoluteImages(product.id, product.images, siteBase || undefined) }
+      ? { image: absoluteImages(product.id, product.images, siteBase || undefined, product.updatedAt) }
       : {}),
     ...(siteBase ? { url: `${siteBase}/producto/${product.id}` } : {}),
     offers: {
