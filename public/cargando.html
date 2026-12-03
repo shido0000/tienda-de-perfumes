@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Cargando… · Mist &amp; Mood</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #1c1917;
+        --muted: #78716c;
+        --line: #e7e5e4;
+        --primary: #9a6b4f;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background: #fafaf9;
+        color: var(--ink);
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        text-align: center;
+        padding: 24px;
+      }
+      main { max-width: 26rem; }
+      img { width: 64px; height: 64px; border-radius: 16px; margin-bottom: 16px; }
+      h1 { font-size: 1.25rem; margin: 0 0 6px; }
+      p { color: var(--muted); font-size: 0.9rem; line-height: 1.5; margin: 0 0 20px; }
+      .spinner {
+        width: 28px; height: 28px;
+        margin: 0 auto 20px;
+        border: 3px solid var(--line);
+        border-top-color: var(--primary);
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      button {
+        font: inherit;
+        font-size: 0.9rem;
+        padding: 10px 22px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: #fff;
+        color: var(--ink);
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--primary); color: var(--primary); }
+      #estado { font-size: 0.8rem; margin-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/icons/icon-192.png" alt="" />
+      <h1>Cargando datos…</h1>
+      <p>El servidor se está despertando. Esto suele tardar menos de un minuto: la página se abrirá sola al estar lista.</p>
+      <div class="spinner" aria-hidden="true"></div>
+      <button type="button" onclick="location.reload()">Reintentar ahora</button>
+      <p id="estado">Reintentando automáticamente…</p>
+    </main>
+    <script>
+      // Mientras Render levanta el servicio, la navegación devuelve 502/503.
+      // Se sondea la URL original cada 4 s; al responder bien, se recarga.
+      (function () {
+        var intentos = 0;
+        function poll() {
+          intentos++;
+          fetch(location.href, { cache: "no-store" })
+            .then(function (r) {
+              if (r.ok || (r.status !== 502 && r.status !== 503 && r.status !== 504)) {
+                location.reload();
+              } else {
+                schedule();
+              }
+            })
+            .catch(schedule);
+        }
+        function schedule() {
+          if (intentos % 5 === 0) {
+            var el = document.getElementById("estado");
+            if (el) el.textContent = "Sigue despertando… unos segundos más.";
+          }
+          setTimeout(poll, 4000);
+        }
+        setTimeout(poll, 4000);
+      })();
+    </script>
+  </body>
+</html>
