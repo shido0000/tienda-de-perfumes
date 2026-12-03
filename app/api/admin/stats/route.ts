@@ -26,7 +26,10 @@ export async function GET(request: Request) {
   const settings = await getSettings();
   const url = new URL(request.url);
   const range = parseRange(url.searchParams.get("days"));
-  const display = settings.displayCurrency;
+  // Moneda pedida por el selector del dashboard ("" o desconocida = la del panel).
+  const requested = (url.searchParams.get("currency") ?? "").toUpperCase();
+  const known = new Set(settings.currencies.map((c) => c.code.toUpperCase()));
+  const display = known.has(requested) ? requested : settings.displayCurrency;
 
   const rateByCode = new Map(settings.currencies.map((c) => [c.code.toUpperCase(), c.rate]));
   const fallbackRate = rateByCode.get(BASE_CURRENCY) ?? 1;
